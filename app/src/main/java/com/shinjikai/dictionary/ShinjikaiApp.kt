@@ -37,10 +37,6 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import android.speech.tts.TextToSpeech
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -77,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -91,14 +88,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavHostController
-import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.navDeepLink
 import androidx.navigation.navArgument
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shinjikai.dictionary.integration.ANKIDROID_PERMISSION
 import com.shinjikai.dictionary.integration.AnkiAddResult
@@ -110,12 +104,12 @@ import com.shinjikai.dictionary.ui.Screen
 import com.shinjikai.dictionary.ui.ShinjikaiViewModel
 import com.shinjikai.dictionary.ui.buildDetailRoute
 import com.shinjikai.dictionary.ui.buildSearchRoute
-import com.shinjikai.dictionary.ui.toScreen
 import kotlinx.coroutines.launch
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun ShinjikaiApp(
+    introVisible: Boolean = false,
     externalSearchTerm: String? = null,
     externalDeepLink: String? = null,
     onExternalSearchTermConsumed: () -> Unit = {},
@@ -127,8 +121,7 @@ fun ShinjikaiApp(
     val viewModel: ShinjikaiViewModel = viewModel()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentScreen = backStackEntry?.destination?.route.toScreen()
+    var requestedTab by remember { mutableStateOf<Screen?>(null) }
     val appName = stringResource(id = R.string.app_name)
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val appVersionLabel = remember(context) {
@@ -164,7 +157,9 @@ fun ShinjikaiApp(
     LaunchedEffect(externalSearchTerm) {
         val incoming = externalSearchTerm?.trim().orEmpty()
         if (incoming.isNotBlank()) {
-            navController.navigateToPrimary(AppRoute.Search, buildSearchRoute(incoming))
+            navController.popBackStack(HomeRoutePattern, inclusive = false)
+            viewModel.runSearchForTerm(incoming)
+            requestedTab = Screen.Search
             onExternalSearchTermConsumed()
         }
     }
@@ -175,23 +170,16 @@ fun ShinjikaiApp(
             runCatching {
                 navController.navigate(Uri.parse(incoming))
             }.onFailure {
-                navController.navigateToPrimary(AppRoute.Search)
+                navController.popBackStack(HomeRoutePattern, inclusive = false)
+                requestedTab = Screen.Search
             }
             onExternalDeepLinkConsumed()
         }
     }
 
+    SystemBarIcons(darkIcons = !introVisible && !settings.resolveDarkTheme())
     ShinjikaiTheme(settings = settings, supportsDynamicColor = supportsDynamicColor) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            val handleSearchTabClick = {
-                if (currentScreen == Screen.Search) {
-                    viewModel.focusSearchField()
-                } else {
-                    focusManager.clearFocus()
-                    navController.navigateToPrimary(AppRoute.Search)
-                    viewModel.focusSearchField()
-                }
-            }
             Surface(color = MaterialTheme.colorScheme.background) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
@@ -202,7 +190,7 @@ fun ShinjikaiApp(
                             .statusBarsPadding()
                     ) {
                         composable(
-                            route = "${AppRoute.Search.route}?${AppRoute.SEARCH_QUERY_ARG}={${AppRoute.SEARCH_QUERY_ARG}}",
+                            route = HomeRoutePattern,
                             arguments = listOf(
                                 navArgument(AppRoute.SEARCH_QUERY_ARG) {
                                     type = NavType.StringType
@@ -224,129 +212,114 @@ fun ShinjikaiApp(
                                     uriPattern = "https://shinjikai.app/search?${AppRoute.SEARCH_QUERY_ARG}={${AppRoute.SEARCH_QUERY_ARG}}"
                                 }
                             ),
-                            enterTransition = { primaryEnterTransition() },
-                            exitTransition = { primaryExitTransition() },
-                            popEnterTransition = { primaryPopEnterTransition() },
-                            popExitTransition = { primaryPopExitTransition() }
-                            ) { entry ->
+                            enterTransition = { detailEnterTransition() },
+                            exitTransition = { detailExitTransition() },
+                            popEnterTransition = { detailPopEnterTransition() },
+                            popExitTransition = { detailPopExitTransition() }
+                        ) { entry ->
                             val incomingQuery = entry.arguments?.getString(AppRoute.SEARCH_QUERY_ARG)?.trim().orEmpty()
+                            // Run once per entry: coming back from a word must not undo a newer search.
+                            var handledQuery by rememberSaveable { mutableStateOf("") }
                             LaunchedEffect(incomingQuery) {
-                                if (incomingQuery.isNotBlank() && incomingQuery != viewModel.activeResultQuery) {
+                                if (incomingQuery.isNotBlank() && incomingQuery != handledQuery) {
+                                    handledQuery = incomingQuery
                                     viewModel.runSearchForTerm(incomingQuery)
                                 }
                             }
-                            SearchScreenContent(
-                                appName = appName,
-                                useOfflineMode = settings.useOfflineMode,
-                                hasOfflineDictionary = viewModel.settingsUiState.offlineTermCount > 0,
-                                searchFocusNonce = viewModel.searchFocusNonce,
-                                viewModel = viewModel,
-                                uiState = viewModel.searchUiState,
-                                searchResults = viewModel.searchResults,
-                                onRetryBundledImport = viewModel::retryBundledDictionaryInstall,
-                                onOpenDetails = {
-                                    focusManager.clearFocus()
-                                    viewModel.prefetchDetails(it.id)
-                                    navController.navigate(buildDetailRoute(it.id))
-                                },
-                                onSpeakJapanese = { text ->
-                                    japaneseTextToSpeech.speak(
-                                        text = text,
-                                        utteranceId = "landing-word-$text",
-                                        onUnavailable = {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.detail_japanese_audio_unavailable),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                            PrimaryTabsPager(
+                                requestedTab = requestedTab,
+                                onRequestedTabHandled = { requestedTab = null },
+                                isLocked = viewModel.isBookmarkEditMode,
+                                onFocusSearchField = viewModel::focusSearchField
+                            ) { screen ->
+                                when (screen) {
+                                    Screen.Browse -> BrowseScreenContent(
+                                        viewModel = viewModel,
+                                        browseFlow = viewModel.browsePagingFlow,
+                                        totalEntries = viewModel.settingsUiState.offlineTermCount,
+                                        onOpenDetails = {
+                                            focusManager.clearFocus()
+                                            viewModel.prefetchDetails(it.id)
+                                            navController.navigate(buildDetailRoute(it.id))
+                                        },
+                                        onOpenShuffle = {
+                                            focusManager.clearFocus()
+                                            viewModel.startShuffleSession()
+                                            navController.navigate(AppRoute.Shuffle.route) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    )
+                                    Screen.History -> HistoryScreenContent(
+                                        uiState = viewModel.searchUiState,
+                                        viewModel = viewModel,
+                                        onOpenHistoryTerm = { historyTerm ->
+                                            focusManager.clearFocus()
+                                            viewModel.runSearchForTerm(historyTerm)
+                                            requestedTab = Screen.Search
+                                        }
+                                    )
+                                    Screen.Bookmarks -> BookmarksScreenContent(
+                                        viewModel = viewModel,
+                                        uiState = viewModel.bookmarksUiState,
+                                        bookmarkFlow = viewModel.bookmarkPagingFlow,
+                                        onExportBookmarks = {
+                                            exportBookmarksLauncher.launch(viewModel.suggestBookmarkExportFileName())
+                                        },
+                                        onOpenBookmarkDetails = {
+                                            focusManager.clearFocus()
+                                            navController.navigate(
+                                                buildDetailRoute(
+                                                    wordId = it.id,
+                                                    source = DetailSource.Bookmark
+                                                )
+                                            )
+                                        }
+                                    )
+                                    Screen.Settings -> SettingsScreenContent(
+                                        appVersionLabel = appVersionLabel,
+                                        supportsDynamicColor = supportsDynamicColor,
+                                        uiState = viewModel.settingsUiState,
+                                        viewModel = viewModel,
+                                        onOpenLocalDictionary = {
+                                            focusManager.clearFocus()
+                                            navController.navigate(AppRoute.LocalDictionary.route)
+                                        },
+                                        onOpenAnkiExporterSettings = {
+                                            focusManager.clearFocus()
+                                            navController.navigate(AppRoute.AnkiExporterSettings.route)
+                                        }
+                                    )
+                                    else -> SearchScreenContent(
+                                        appName = appName,
+                                        useOfflineMode = settings.useOfflineMode,
+                                        hasOfflineDictionary = viewModel.settingsUiState.offlineTermCount > 0,
+                                        searchFocusNonce = viewModel.searchFocusNonce,
+                                        viewModel = viewModel,
+                                        uiState = viewModel.searchUiState,
+                                        searchResults = viewModel.searchResults,
+                                        onRetryBundledImport = viewModel::retryBundledDictionaryInstall,
+                                        onOpenDetails = {
+                                            focusManager.clearFocus()
+                                            viewModel.prefetchDetails(it.id)
+                                            navController.navigate(buildDetailRoute(it.id))
+                                        },
+                                        onSpeakJapanese = { text ->
+                                            japaneseTextToSpeech.speak(
+                                                text = text,
+                                                utteranceId = "landing-word-$text",
+                                                onUnavailable = {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.detail_japanese_audio_unavailable),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            )
                                         }
                                     )
                                 }
-                            )
-                        }
-                        composable(AppRoute.Browse.route,
-                            enterTransition = { primaryEnterTransition() },
-                            exitTransition = { primaryExitTransition() },
-                            popEnterTransition = { primaryPopEnterTransition() },
-                            popExitTransition = { primaryPopExitTransition() }
-                        ) {
-                            BrowseScreenContent(
-                                viewModel = viewModel,
-                                browseFlow = viewModel.browsePagingFlow,
-                                totalEntries = viewModel.settingsUiState.offlineTermCount,
-                                onOpenDetails = {
-                                    focusManager.clearFocus()
-                                    viewModel.prefetchDetails(it.id)
-                                    navController.navigate(buildDetailRoute(it.id))
-                                },
-                                onOpenShuffle = {
-                                    focusManager.clearFocus()
-                                    viewModel.startShuffleSession()
-                                    navController.navigate(AppRoute.Shuffle.route) {
-                                        launchSingleTop = true
-                                    }
-                                }
-                            )
-                        }
-                        composable(AppRoute.History.route,
-                            enterTransition = { primaryEnterTransition() },
-                            exitTransition = { primaryExitTransition() },
-                            popEnterTransition = { primaryPopEnterTransition() },
-                            popExitTransition = { primaryPopExitTransition() }
-                        ) {
-                            HistoryScreenContent(
-                                uiState = viewModel.searchUiState,
-                                viewModel = viewModel,
-                                onOpenHistoryTerm = { historyTerm ->
-                                    focusManager.clearFocus()
-                                    navController.navigateToPrimary(AppRoute.Search, buildSearchRoute(historyTerm))
-                                }
-                            )
-                        }
-                        composable(AppRoute.Bookmarks.route,
-                            enterTransition = { primaryEnterTransition() },
-                            exitTransition = { primaryExitTransition() },
-                            popEnterTransition = { primaryPopEnterTransition() },
-                            popExitTransition = { primaryPopExitTransition() }
-                        ) {
-                            BookmarksScreenContent(
-                                viewModel = viewModel,
-                                uiState = viewModel.bookmarksUiState,
-                                bookmarkFlow = viewModel.bookmarkPagingFlow,
-                                onExportBookmarks = {
-                                    exportBookmarksLauncher.launch(viewModel.suggestBookmarkExportFileName())
-                                },
-                                onOpenBookmarkDetails = {
-                                    focusManager.clearFocus()
-                                    navController.navigate(
-                                        buildDetailRoute(
-                                            wordId = it.id,
-                                            source = DetailSource.Bookmark
-                                        )
-                                    )
-                                }
-                            )
-                        }
-                        composable(AppRoute.Settings.route,
-                            enterTransition = { primaryEnterTransition() },
-                            exitTransition = { primaryExitTransition() },
-                            popEnterTransition = { primaryPopEnterTransition() },
-                            popExitTransition = { primaryPopExitTransition() }
-                        ) {
-                            SettingsScreenContent(
-                                appVersionLabel = appVersionLabel,
-                                supportsDynamicColor = supportsDynamicColor,
-                                uiState = viewModel.settingsUiState,
-                                viewModel = viewModel,
-                                onOpenLocalDictionary = {
-                                    focusManager.clearFocus()
-                                    navController.navigate(AppRoute.LocalDictionary.route)
-                                },
-                                onOpenAnkiExporterSettings = {
-                                    focusManager.clearFocus()
-                                    navController.navigate(AppRoute.AnkiExporterSettings.route)
-                                }
-                            )
+                            }
                         }
                         composable(
                             AppRoute.LocalDictionary.route,
@@ -362,6 +335,7 @@ fun ShinjikaiApp(
                                 },
                                 onToggleDictionary = viewModel::setDictionaryEnabled,
                                 onDeleteDictionary = viewModel::deleteDictionary,
+                                onCheckForUpdates = viewModel::checkForDictionaryUpdates,
                                 onGoBack = { navController.popBackStack() }
                             )
                         }
@@ -507,38 +481,10 @@ fun ShinjikaiApp(
                         }
                     }
 
-                    if (
-                        currentScreen in setOf(Screen.Search, Screen.Browse, Screen.History, Screen.Bookmarks, Screen.Settings) &&
-                        !(currentScreen == Screen.Bookmarks && viewModel.isBookmarkEditMode)
-                    ) {
-                        PrimaryBottomBar(
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            currentScreen = currentScreen ?: Screen.Search,
-                            onSearchClick = handleSearchTabClick,
-                            onBrowseClick = {
-                                if (currentScreen != Screen.Browse) {
-                                    focusManager.clearFocus()
-                                    navController.navigateToPrimary(AppRoute.Browse)
-                                }
-                            },
-                            onHistoryClick = {
-                                if (currentScreen != Screen.History) {
-                                    focusManager.clearFocus()
-                                    navController.navigateToPrimary(AppRoute.History)
-                                }
-                            },
-                            onBookmarksClick = {
-                                if (currentScreen != Screen.Bookmarks) {
-                                    focusManager.clearFocus()
-                                    navController.navigateToPrimary(AppRoute.Bookmarks)
-                                }
-                            },
-                            onSettingsClick = {
-                                if (currentScreen != Screen.Settings) {
-                                    focusManager.clearFocus()
-                                    navController.navigateToPrimary(AppRoute.Settings)
-                                }
-                            }
+                    viewModel.dictionaryUpdateReport?.let { report ->
+                        DictionaryUpdatedDialog(
+                            report = report,
+                            onDismiss = viewModel::dismissDictionaryUpdateReport
                         )
                     }
 
@@ -548,7 +494,7 @@ fun ShinjikaiApp(
                             onFinish = viewModel::dismissIntroduction,
                             onOpenOfflineSetup = {
                                 viewModel.dismissIntroduction()
-                                navController.navigateToPrimary(AppRoute.Settings)
+                                requestedTab = Screen.Settings
                             }
                         )
                         }
@@ -1277,69 +1223,8 @@ private object OpenZipDocumentContract : ActivityResultContract<Unit, Uri?>() {
     }
 }
 
-private fun NavHostController.navigateToPrimary(route: AppRoute, targetRoute: String = route.route) {
-    val startDestinationId = graph.startDestinationId
-    navigate(targetRoute) {
-        if (startDestinationId != 0) {
-            popUpTo(startDestinationId) {
-                saveState = true
-            }
-        }
-        launchSingleTop = true
-        restoreState = true
-    }
-}
-
-private fun primaryRouteIndex(screen: Screen?): Int = when (screen) {
-    Screen.Browse -> 0
-    Screen.History -> 1
-    Screen.Search -> 2
-    Screen.Bookmarks -> 3
-    Screen.Settings -> 4
-    else -> 2
-}
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.primarySlideDirection(): AnimatedContentTransitionScope.SlideDirection {
-    val initialIndex = primaryRouteIndex(initialState.destination.route.toScreen())
-    val targetIndex = primaryRouteIndex(targetState.destination.route.toScreen())
-    return if (targetIndex >= initialIndex) {
-        AnimatedContentTransitionScope.SlideDirection.Start
-    } else {
-        AnimatedContentTransitionScope.SlideDirection.End
-    }
-}
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.primaryEnterTransition() =
-    slideIntoContainer(
-        towards = primarySlideDirection(),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 500f
-        ),
-        initialOffset = { distance -> distance / 7 }
-    ) + fadeIn(
-        animationSpec = tween(
-            durationMillis = 190,
-            delayMillis = 35,
-            easing = LinearOutSlowInEasing
-        )
-    )
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.primaryExitTransition() =
-    slideOutOfContainer(
-        towards = primarySlideDirection(),
-        animationSpec = tween(
-            durationMillis = 220,
-            easing = FastOutSlowInEasing
-        ),
-        targetOffset = { distance -> distance / 9 }
-    ) + fadeOut(animationSpec = tween(durationMillis = 135))
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.primaryPopEnterTransition() =
-    primaryEnterTransition()
-
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.primaryPopExitTransition() =
-    primaryExitTransition()
+/** Destination that hosts the bottom bar tabs; an optional query opens it on search results. */
+private const val HomeRoutePattern = "search?${AppRoute.SEARCH_QUERY_ARG}={${AppRoute.SEARCH_QUERY_ARG}}"
 
 private fun AnimatedContentTransitionScope<*>.detailEnterTransition() =
     slideIntoContainer(

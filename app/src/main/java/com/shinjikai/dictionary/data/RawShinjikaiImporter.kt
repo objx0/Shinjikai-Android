@@ -100,64 +100,15 @@ class RawShinjikaiImporter(
                                 }
                                 if (id == 0) continue
 
-                                val normalizedWord = word.copy(
-                                    pictures = word.pictures.orEmpty()
-                                        .mapNotNull(::normalizeStoredPictureElement),
-                                    meanings = word.meanings.map { meaning ->
-                                        meaning.copy(
-                                            pictures = meaning.pictures.mapNotNull(::normalizeStoredPictureElement)
-                                        )
-                                    }
-                                )
-                                val expression = normalizedWord.writings.firstOrNull()
-                                    ?.text
-                                    ?.trim()
-                                    .orEmpty()
-                                    .ifBlank { normalizedWord.kana.trim() }
-                                val reading = normalizedWord.kana.trim().ifBlank { expression }
-                                if (!hasDictionaryHeadword(expression, reading)) continue
-
-                                record.categories.forEach { category ->
-                                    if (category.id > 0 && category.name.isNotBlank()) {
-                                        categoriesById.putIfAbsent(category.id, category)
-                                        categoryBuffer.add(
-                                            YomitanTermCategoryEntity(
-                                                termId = id,
-                                                categoryId = category.id
-                                            )
-                                        )
-                                    }
+                                val mapped = mapRecord(record, word, id, sourceLabel) ?: continue
+                                val normalizedWord = mapped.word
+                                val expression = mapped.entity.expression
+                                val reading = mapped.entity.reading
+                                mapped.categories.forEach { category ->
+                                    categoriesById.putIfAbsent(category.id, category)
                                 }
-
-                                val details = WordDetailsResponse(
-                                    word = normalizedWord,
-                                    similarWords = record.similarWords.map {
-                                        WordRef(id = it.id, kana = it.kana, writings = it.writings)
-                                    },
-                                    sentenceSearch = record.sentenceSearch,
-                                    sentenceMap = record.sentenceMap,
-                                    homophones = record.homophones.map {
-                                        WordRef(id = it.id, kana = it.kana, writings = it.writings)
-                                    },
-                                    kanjis = record.kanjis
-                                )
-
-                                buffer.add(
-                                    YomitanTermEntity(
-                                        id = id,
-                                        expression = expression,
-                                        reading = reading,
-                                        glossary = buildMeaningSummary(normalizedWord.meanings),
-                                        difficulty = normalizedWord.difficulty,
-                                        note = normalizedWord.meanings.firstOrNull()?.note.orEmpty().trim(),
-                                        source = sourceLabel,
-                                        detailsJson = gson.toJson(details),
-                                        jlpt = normalizedWord.jlpt,
-                                        searchText = ArabicSearch.buildSearchText(
-                                            normalizedWord.meanings.map { it.arabic.orEmpty() }
-                                        )
-                                    )
-                                )
+                                categoryBuffer.addAll(mapped.categoryRefs)
+                                buffer.add(mapped.entity)
                                 importedCount += 1
 
                                 if (onEntryImported != null && importedCount % PREVIEW_REPORT_INTERVAL == 0) {
@@ -226,6 +177,149 @@ class RawShinjikaiImporter(
         }
     }
 
+    /**
+     * Adds or replaces entries without touching the rest of [sourceLabel]'s rows. Used by
+     * the in-app dictionary updater; entries keep their upstream word id so they line up
+     * with the bundled dictionary (bookmarks, history and links keep working).
+     */
+    internal suspend fun upsertFromJsonLineStream(
+        openStream: () -> InputStream,
+        sourceLabel: String,
+        removedIds: List<Int> = emptyList()
+    ): Result<DictionaryUpsertCounts> {
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                AppDatabase.repairOfflineDictionarySchema(database.openHelper.writableDatabase)
+                var added = 0
+                var updated = 0
+                var removed = 0
+                val newCategories = linkedMapOf<Int, CategoryRef>()
+                val buffer = ArrayList<YomitanTermEntity>(200)
+                val categoryBuffer = ArrayList<YomitanTermCategoryEntity>(400)
+
+                suspend fun flushUpserts() {
+                    if (buffer.isEmpty()) return
+                    val ids = buffer.map { it.id }
+                    val existing = ids.chunked(SQL_IN_CHUNK)
+                        .flatMap { chunk -> yomitanDao.existingTermIds(chunk) }
+                        .toHashSet()
+                    added += ids.count { it !in existing }
+                    updated += ids.count { it in existing }
+                    ids.chunked(SQL_IN_CHUNK).forEach { chunk ->
+                        yomitanDao.deleteCategoryRefsForTerms(chunk)
+                        yomitanDao.deleteTermsFtsByIds(chunk)
+                    }
+                    flush(buffer, categoryBuffer)
+                }
+
+                database.withTransaction {
+                    openStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val line = reader.readLine()?.trim() ?: break
+                            if (line.isEmpty()) continue
+                            val record = gson.fromJson(line, RawShinjikaiRecord::class.java) ?: continue
+                            val word = record.word ?: continue
+                            if (word.id == 0) continue
+                            val mapped = mapRecord(record, word, word.id, sourceLabel) ?: continue
+                            mapped.categories.forEach { newCategories.putIfAbsent(it.id, it) }
+                            categoryBuffer.addAll(mapped.categoryRefs)
+                            buffer.add(mapped.entity)
+                            if (buffer.size >= 200) flushUpserts()
+                        }
+                    }
+                    flushUpserts()
+
+                    removedIds.chunked(SQL_IN_CHUNK).forEach { chunk ->
+                        val owned = yomitanDao.existingTermIdsForSource(chunk, sourceLabel)
+                        if (owned.isNotEmpty()) {
+                            yomitanDao.deleteCategoryRefsForTerms(owned)
+                            yomitanDao.deleteTermsFtsByIds(owned)
+                            yomitanDao.deleteTermsByIds(owned)
+                            removed += owned.size
+                        }
+                    }
+
+                    if (newCategories.isNotEmpty()) {
+                        val current = yomitanDao.getMetaValue("categories_json")
+                            ?.let { json ->
+                                runCatching {
+                                    gson.fromJson(json, Array<CategoryRef>::class.java)?.toList()
+                                }.getOrNull()
+                            }
+                            .orEmpty()
+                        val merged = linkedMapOf<Int, CategoryRef>()
+                        current.forEach { merged[it.id] = it }
+                        newCategories.values.forEach { merged.putIfAbsent(it.id, it) }
+                        if (merged.size != current.size) {
+                            yomitanDao.upsertMeta(
+                                YomitanMetaEntity(key = "categories_json", value = gson.toJson(merged.values.toList()))
+                            )
+                        }
+                    }
+                }
+                DictionaryUpsertCounts(added = added, updated = updated, removed = removed)
+            }
+        }
+    }
+
+    private fun mapRecord(
+        record: RawShinjikaiRecord,
+        word: WordDetailsWord,
+        id: Int,
+        sourceLabel: String
+    ): MappedRecord? {
+        val normalizedWord = word.copy(
+            pictures = word.pictures.orEmpty()
+                .mapNotNull(::normalizeStoredPictureElement),
+            meanings = word.meanings.map { meaning ->
+                meaning.copy(
+                    pictures = meaning.pictures.mapNotNull(::normalizeStoredPictureElement)
+                )
+            }
+        )
+        val expression = normalizedWord.writings.firstOrNull()
+            ?.text
+            ?.trim()
+            .orEmpty()
+            .ifBlank { normalizedWord.kana.trim() }
+        val reading = normalizedWord.kana.trim().ifBlank { expression }
+        if (!hasDictionaryHeadword(expression, reading)) return null
+
+        val categories = record.categories.filter { it.id > 0 && it.name.isNotBlank() }
+        val details = WordDetailsResponse(
+            word = normalizedWord,
+            similarWords = record.similarWords.map {
+                WordRef(id = it.id, kana = it.kana, writings = it.writings)
+            },
+            sentenceSearch = record.sentenceSearch,
+            sentenceMap = record.sentenceMap,
+            homophones = record.homophones.map {
+                WordRef(id = it.id, kana = it.kana, writings = it.writings)
+            },
+            kanjis = record.kanjis
+        )
+        return MappedRecord(
+            word = normalizedWord,
+            categories = categories,
+            categoryRefs = categories.map { YomitanTermCategoryEntity(termId = id, categoryId = it.id) },
+            entity = YomitanTermEntity(
+                id = id,
+                expression = expression,
+                reading = reading,
+                glossary = buildMeaningSummary(normalizedWord.meanings),
+                difficulty = normalizedWord.difficulty,
+                note = normalizedWord.meanings.firstOrNull()?.note.orEmpty().trim(),
+                source = sourceLabel,
+                detailsJson = gson.toJson(details),
+                jlpt = normalizedWord.jlpt,
+                searchText = ArabicSearch.buildSearchText(
+                    normalizedWord.meanings.map { it.arabic.orEmpty() }
+                )
+            )
+        )
+    }
+
     private suspend fun flush(
         buffer: MutableList<YomitanTermEntity>,
         categoryBuffer: MutableList<YomitanTermCategoryEntity>
@@ -266,11 +360,26 @@ class RawShinjikaiImporter(
     }
 }
 
+internal data class DictionaryUpsertCounts(
+    val added: Int,
+    val updated: Int,
+    val removed: Int
+)
+
+internal data class MappedRecord(
+    val word: WordDetailsWord,
+    val categories: List<CategoryRef>,
+    val categoryRefs: List<YomitanTermCategoryEntity>,
+    val entity: YomitanTermEntity
+)
+
+private const val SQL_IN_CHUNK = 500
+
 internal fun hasDictionaryHeadword(expression: String, reading: String): Boolean {
     return expression.isNotBlank() || reading.isNotBlank()
 }
 
-private data class RawShinjikaiRecord(
+internal data class RawShinjikaiRecord(
     @SerializedName("Word") val word: WordDetailsWord? = null,
     @SerializedName("Categories") val categories: List<CategoryRef> = emptyList(),
     @SerializedName("SimilarWords") val similarWords: List<SearchItem> = emptyList(),

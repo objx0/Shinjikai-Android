@@ -29,6 +29,9 @@ import com.shinjikai.dictionary.data.BookmarkItem
 import com.shinjikai.dictionary.data.BookmarkRepository
 import com.shinjikai.dictionary.data.BrowsePagingSource
 import com.shinjikai.dictionary.data.BundledDictionaryInstaller
+import com.shinjikai.dictionary.data.DictionaryUpdateResult
+import com.shinjikai.dictionary.data.DictionaryUpdater
+import com.shinjikai.dictionary.data.UpdateFeedUnavailableException
 import com.shinjikai.dictionary.data.ImportPreviewEntry
 import com.shinjikai.dictionary.data.DictionarySource
 import com.shinjikai.dictionary.data.InstalledDictionaryRecord
@@ -85,6 +88,8 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     private val recentSearchStore = RecentSearchStore(context)
     private val bookmarkRepository = BookmarkRepository(database.bookmarkDao(), database.yomitanDao())
     private val bundledDictionaryInstaller = BundledDictionaryInstaller(context, database)
+    private val dictionaryUpdater = DictionaryUpdater(context, database)
+    private var dictionaryUpdateJob: Job? = null
     private val searchSpec = MutableStateFlow<SearchRequestSpec?>(null)
     private val searchRefreshNonce = MutableStateFlow(0)
     private var detailsLoadJob: Job? = null
@@ -248,6 +253,15 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var offlineLastImportSource by mutableStateOf<String?>(null)
     var installedDictionaries by mutableStateOf(installedDictionaryStore.read())
+    var dictionaryUpdateStatus by mutableStateOf(DictionaryUpdateStatus.Idle)
+        private set
+    var lastDictionaryUpdateCheckEpochMs by mutableStateOf<Long?>(null)
+        private set
+    private var lastDictionaryUpdate by mutableStateOf<DictionaryUpdateResult?>(null)
+
+    /** Set when an update added or changed something; drives the "dictionary updated" dialog. */
+    var dictionaryUpdateReport by mutableStateOf<DictionaryUpdateResult?>(null)
+        private set
     val searchUiState: SearchUiState
         get() = SearchUiState(
             term = term,
@@ -306,6 +320,9 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
             offlineTermCount = offlineTermCount,
             isOfflineDictionaryStateLoaded = isOfflineDictionaryStateLoaded,
             offlineLastImportSource = offlineLastImportSource,
+            dictionaryUpdateStatus = dictionaryUpdateStatus,
+            lastDictionaryUpdateCheckEpochMs = lastDictionaryUpdateCheckEpochMs,
+            lastDictionaryUpdate = lastDictionaryUpdate,
             installedDictionaries = installedDictionaries.map { record ->
                 InstalledDictionaryUiItem(
                     id = record.id,
@@ -334,6 +351,7 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settingsStore.ensureOfflineMode() }
         refreshOfflineTermCount(waitForBundledInstall = true)
         refreshOfflinePreview()
+        scheduleAutomaticDictionaryUpdate()
 
         viewModelScope.launch {
             settings.collect {
@@ -364,6 +382,11 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun focusSearchField() {
         searchFocusNonce += 1
+    }
+
+    /** Clears a handled request, so returning to the Search page later doesn't reopen the keyboard. */
+    fun consumeSearchFocusRequest() {
+        searchFocusNonce = 0
     }
 
     fun clearCategorySearch() {
@@ -873,6 +896,80 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setAutoUpdateDictionary(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoUpdateDictionary(enabled) }
+    }
+
+    /** Manual "check now" from the installed dictionaries page. */
+    fun checkForDictionaryUpdates() {
+        runDictionaryUpdate(manual = true)
+    }
+
+    fun dismissDictionaryUpdateReport() {
+        dictionaryUpdateReport = null
+    }
+
+    private fun scheduleAutomaticDictionaryUpdate() {
+        viewModelScope.launch {
+            // The bundled dictionary always loads first; updates only layer on top of it.
+            dictionaryInstallJob?.join()
+            lastDictionaryUpdateCheckEpochMs = runCatching { dictionaryUpdater.lastCheckEpochMs() }.getOrNull()
+            // Automatic checks are paused for now; users update from the built-in row's button.
+            if (!AUTO_DICTIONARY_UPDATES_ENABLED || !settings.value.autoUpdateDictionary) return@launch
+            if (runCatching { dictionaryUpdater.isAutoCheckDue() }.getOrDefault(false)) {
+                runDictionaryUpdate(manual = false)
+            }
+        }
+    }
+
+    private fun runDictionaryUpdate(manual: Boolean) {
+        if (dictionaryUpdateJob?.isActive == true) return
+        if (isOfflineDataOperationActive || isImportingOfflineData) {
+            if (manual) dictionaryUpdateStatus = DictionaryUpdateStatus.Failed
+            return
+        }
+        isOfflineDataOperationActive = true
+        dictionaryUpdateStatus = DictionaryUpdateStatus.Checking
+        dictionaryUpdateJob = viewModelScope.launch {
+            val result = try {
+                dictionaryUpdater.checkAndApply { phase ->
+                    withContext(Dispatchers.Main) {
+                        dictionaryUpdateStatus = when (phase) {
+                            DictionaryUpdater.UpdatePhase.Checking -> DictionaryUpdateStatus.Checking
+                            DictionaryUpdater.UpdatePhase.Downloading -> DictionaryUpdateStatus.Downloading
+                            DictionaryUpdater.UpdatePhase.Applying,
+                            DictionaryUpdater.UpdatePhase.Images -> DictionaryUpdateStatus.Applying
+                        }
+                    }
+                }
+            } finally {
+                isOfflineDataOperationActive = false
+            }
+            lastDictionaryUpdateCheckEpochMs = runCatching { dictionaryUpdater.lastCheckEpochMs() }.getOrNull()
+            result.onSuccess { update ->
+                if (update.hasChanges) {
+                    lastDictionaryUpdate = update
+                    dictionaryUpdateStatus = DictionaryUpdateStatus.Updated
+                    dictionaryUpdateReport = update
+                    categoryNameById = emptyMap()
+                    refreshOfflineTermCount()
+                    refreshOfflinePreview()
+                    dictionarySource = createDictionarySource()
+                } else {
+                    dictionaryUpdateStatus = DictionaryUpdateStatus.UpToDate
+                }
+            }.onFailure { throwable ->
+                Log.w(TAG, "Dictionary update failed (manual=$manual)", throwable)
+                // Automatic checks fail quietly (e.g. offline); the manual button shows the error.
+                dictionaryUpdateStatus = when {
+                    !manual -> DictionaryUpdateStatus.Idle
+                    throwable is UpdateFeedUnavailableException -> DictionaryUpdateStatus.Unavailable
+                    else -> DictionaryUpdateStatus.Failed
+                }
+            }
+        }
+    }
+
     fun setSelectedAnkiDeckName(name: String) {
         viewModelScope.launch { settingsStore.setSelectedAnkiDeckName(name) }
     }
@@ -1332,3 +1429,6 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         private const val TAG = "ShinjikaiViewModel"
     }
 }
+
+/** Flip to true to bring back automatic dictionary update checks on launch. */
+private const val AUTO_DICTIONARY_UPDATES_ENABLED = false

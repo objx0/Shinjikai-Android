@@ -1,5 +1,7 @@
 package com.shinjikai.dictionary.ui
 
+import com.shinjikai.dictionary.data.DictionaryUpdateResult
+
 import com.shinjikai.dictionary.data.AppSettings
 import com.shinjikai.dictionary.data.BookmarkItem
 import com.shinjikai.dictionary.data.ImportPreviewEntry
@@ -69,5 +71,15 @@ data class SettingsUiState(
     val offlineTermCount: Int = 0,
     val isOfflineDictionaryStateLoaded: Boolean = false,
     val offlineLastImportSource: String? = null,
-    val installedDictionaries: List<InstalledDictionaryUiItem> = emptyList()
+    val installedDictionaries: List<InstalledDictionaryUiItem> = emptyList(),
+    val dictionaryUpdateStatus: DictionaryUpdateStatus = DictionaryUpdateStatus.Idle,
+    val lastDictionaryUpdateCheckEpochMs: Long? = null,
+    val lastDictionaryUpdate: DictionaryUpdateResult? = null
 )
+
+enum class DictionaryUpdateStatus {
+    Idle, Checking, Downloading, Applying, UpToDate, Updated, Unavailable, Failed;
+
+    val isRunning: Boolean
+        get() = this == Checking || this == Downloading || this == Applying
+}

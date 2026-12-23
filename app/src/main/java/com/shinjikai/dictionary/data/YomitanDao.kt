@@ -161,6 +161,21 @@ interface YomitanDao {
     @Query("DELETE FROM yomitan_terms WHERE source = :source")
     suspend fun deleteTermsForSource(source: String)
 
+    @Query("SELECT id FROM yomitan_terms WHERE id IN (:ids)")
+    suspend fun existingTermIds(ids: List<Int>): List<Int>
+
+    @Query("SELECT id FROM yomitan_terms WHERE source = :source AND id IN (:ids)")
+    suspend fun existingTermIdsForSource(ids: List<Int>, source: String): List<Int>
+
+    @Query("DELETE FROM yomitan_term_categories WHERE termId IN (:ids)")
+    suspend fun deleteCategoryRefsForTerms(ids: List<Int>)
+
+    @Query("DELETE FROM yomitan_terms_fts WHERE rowid IN (:ids)")
+    suspend fun deleteTermsFtsByIds(ids: List<Int>)
+
+    @Query("DELETE FROM yomitan_terms WHERE id IN (:ids)")
+    suspend fun deleteTermsByIds(ids: List<Int>)
+
     @Query("SELECT COALESCE(MIN(id), 0) - 1 FROM yomitan_terms WHERE id < 0")
     suspend fun nextNegativeTermId(): Int
 

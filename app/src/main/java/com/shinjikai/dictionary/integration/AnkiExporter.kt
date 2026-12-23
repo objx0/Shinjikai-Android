@@ -160,10 +160,10 @@ private const val SHINJIKAI_CARD_CSS = """
       --sj-mark: rgba(155, 60, 54, 0.07);
     }
     .nightMode, .night_mode, .nightMode .card, .night_mode .card, .card.nightMode, .card.night_mode {
-      --sj-bg: #0E0D0D;
-      --sj-surface: #171515;
-      --sj-high: #1E1B1B;
-      --sj-border: #2A2423;
+      --sj-bg: #151212;
+      --sj-surface: #201C1C;
+      --sj-high: #2A2525;
+      --sj-border: #3A3130;
       --sj-text: #F0EDEC;
       --sj-sub: #CFC5C3;
       --sj-muted: #9A8A88;

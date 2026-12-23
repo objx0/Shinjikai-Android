@@ -20,7 +20,8 @@ data class AppSettings(
     val useDynamicColor: Boolean = false,
     val useOfflineMode: Boolean = true,
     val hasSeenIntroduction: Boolean = false,
-    val selectedAnkiDeckName: String = "Shinjikai"
+    val selectedAnkiDeckName: String = "Shinjikai",
+    val autoUpdateDictionary: Boolean = true
 ) {
     val darkMode: Boolean
         get() = themeMode == AppThemeMode.Dark

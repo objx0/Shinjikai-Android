@@ -7,6 +7,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,10 +25,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.res.painterResource
@@ -53,6 +54,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
@@ -73,6 +76,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -98,6 +102,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.google.gson.JsonElement
@@ -365,6 +371,13 @@ fun DetailScreenBody(
             kana = kana,
             writingParts = primaryWriting?.parts,
             alternateWritings = alternateWritings,
+            commonnessLevel = commonnessLevel,
+            jlptLevel = jlptLevel,
+            categoryChips = categoryChips,
+            onCategoryClick = { chip ->
+                focusManager.clearFocus()
+                onOpenCategorySearch(chip.id, chip.label)
+            },
             pronounceLabel = pronounceLabel,
             actions = actions,
             onSpeakKana = {
@@ -385,27 +398,6 @@ fun DetailScreenBody(
                 }
             }
             )
-        }
-
-        if (commonnessLevel != null || jlptLevel != null) {
-            item {
-                DetailMetaTiles(
-                    commonnessLevel = commonnessLevel,
-                    jlptLevel = jlptLevel
-                )
-            }
-        }
-
-        if (categoryChips.isNotEmpty()) {
-            item {
-                DetailCategoryCard(
-                    chips = categoryChips,
-                    onCategoryClick = { chip ->
-                        focusManager.clearFocus()
-                        onOpenCategorySearch(chip.id, chip.label)
-                    }
-                )
-            }
         }
 
         if (meaningEntries.isNotEmpty()) {
@@ -1055,6 +1047,10 @@ private fun DetailWordHeaderCard(
     kana: String,
     writingParts: List<com.shinjikai.dictionary.data.WritingPart>?,
     alternateWritings: List<String>,
+    commonnessLevel: Int?,
+    jlptLevel: Int?,
+    categoryChips: List<CategoryChipModel>,
+    onCategoryClick: (CategoryChipModel) -> Unit,
     pronounceLabel: String,
     actions: DetailActions,
     onSpeakKana: () -> Unit,
@@ -1140,6 +1136,14 @@ private fun DetailWordHeaderCard(
                             }
                         }
                     }
+                }
+                if (commonnessLevel != null || jlptLevel != null || categoryChips.isNotEmpty()) {
+                    DetailWordMetaRow(
+                        commonnessLevel = commonnessLevel,
+                        jlptLevel = jlptLevel,
+                        categoryChips = categoryChips,
+                        onCategoryClick = onCategoryClick
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1310,41 +1314,53 @@ private fun DetailActionButton(
     }
 }
 
+/**
+ * Commonness, JLPT level and category chips on one line of the word card.
+ * The chips drop to their own line when they don't fit beside the levels.
+ */
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun DetailCategoryCard(
-    chips: List<CategoryChipModel>,
+private fun DetailWordMetaRow(
+    commonnessLevel: Int?,
+    jlptLevel: Int?,
+    categoryChips: List<CategoryChipModel>,
     onCategoryClick: (CategoryChipModel) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    DetailSectionSurface {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (commonnessLevel != null || jlptLevel != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.detail_category_label),
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant
-                )
-                Text(
-                    text = stringResource(R.string.detail_category_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
+                if (commonnessLevel != null) {
+                    DetailCommonness(level = commonnessLevel)
+                }
+                if (jlptLevel != null) {
+                    Text(
+                        text = "JLPT N$jlptLevel",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
+        }
+        if (categoryChips.isNotEmpty()) {
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.align(Alignment.CenterVertically),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                chips.forEach { chip ->
+                categoryChips.forEach { chip ->
                     DetailCategoryChip(text = chip.label, onClick = { onCategoryClick(chip) })
                 }
             }
@@ -1353,47 +1369,33 @@ private fun DetailCategoryCard(
 }
 
 @Composable
-private fun DetailMetaTiles(
-    commonnessLevel: Int?,
-    jlptLevel: Int?
-) {
+private fun DetailCommonness(level: Int) {
     val colors = MaterialTheme.colorScheme
+    val label = stringResource(detailCommonnessLevelRes(level))
+    val description = stringResource(R.string.commonness_a11y, label, level, 5)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (commonnessLevel != null) {
-            DetailMetaTile(
-                label = stringResource(R.string.detail_meta_commonness),
-                value = stringResource(detailCommonnessLevelRes(commonnessLevel)),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    repeat(5) { index ->
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(
-                                    if (index < commonnessLevel) colors.primary else colors.outlineVariant,
-                                    CircleShape
-                                )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+            maxLines = 1
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(5) { index ->
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(
+                            if (index < level) colors.primary else colors.outlineVariant,
+                            CircleShape
                         )
-                    }
-                }
+                )
             }
-        }
-        if (jlptLevel != null) {
-            DetailMetaTile(
-                label = stringResource(R.string.detail_meta_level),
-                value = "JLPT N$jlptLevel",
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            )
         }
     }
 }
@@ -1405,39 +1407,6 @@ private fun detailCommonnessLevelRes(level: Int): Int = when (level) {
     3 -> R.string.commonness_level_3
     2 -> R.string.commonness_level_2
     else -> R.string.commonness_level_1
-}
-
-@Composable
-private fun DetailMetaTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    extra: (@Composable () -> Unit)? = null
-) {
-    Surface(
-        modifier = modifier,
-        shape = DetailTileShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            extra?.invoke()
-        }
-    }
 }
 
 private val DetailSectionShape = RoundedCornerShape(28.dp)
@@ -1554,7 +1523,9 @@ private fun DetailCategoryChip(
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = colors.onPrimaryContainer,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         Icon(
             painter = painterResource(R.drawable.ic_settings_chevron),
@@ -1752,20 +1723,7 @@ private fun MeaningEntriesCard(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(ShinjikaiUi.PillShape)
-                        .background(colors.primaryContainer)
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = entries.size.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onPrimaryContainer
-                    )
-                }
+                MeaningNumberBadge(number = entries.size)
             }
             entries.forEachIndexed { index, entry ->
                 MeaningEntryCard(
@@ -1779,6 +1737,44 @@ private fun MeaningEntriesCard(
                 )
             }
         }
+    }
+}
+
+/** Round badge showing [number] as a kanji numeral (一, 二 … 十三); widens into a pill for two-character numerals. */
+@Composable
+private fun MeaningNumberBadge(number: Int) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .widthIn(min = 30.dp)
+            .clip(ShinjikaiUi.PillShape)
+            .background(colors.primaryContainer)
+            .padding(horizontal = 6.dp)
+            .semantics { contentDescription = number.toString() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = toKanjiNumeral(number),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+            color = colors.onPrimaryContainer,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+private val KANJI_DIGITS = charArrayOf('〇', '一', '二', '三', '四', '五', '六', '七', '八', '九')
+
+/** 1 → 一, 10 → 十, 13 → 十三, 20 → 二十, 99 → 九十九; anything outside 1..99 stays in Western digits. */
+internal fun toKanjiNumeral(number: Int): String {
+    if (number !in 1..99) return number.toString()
+    val tens = number / 10
+    val ones = number % 10
+    return buildString {
+        if (tens > 1) append(KANJI_DIGITS[tens])
+        if (tens > 0) append('十')
+        if (ones > 0) append(KANJI_DIGITS[ones])
     }
 }
 
@@ -1810,19 +1806,7 @@ private fun MeaningEntryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(colors.primaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = entryNumber.toString(),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onPrimaryContainer,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                MeaningNumberBadge(number = entryNumber)
                 if (entry.source.isNotBlank()) {
                     Text(
                         text = entry.source,
@@ -2132,30 +2116,62 @@ private fun PicturesSection(
     }
 }
 
+/** Strip of kanji tiles; the selected tile's full meaning and readings show below it. */
 @Composable
 private fun KanjiInformationSection(
     title: String,
     items: List<KanjiInfo>
 ) {
-    val colors = MaterialTheme.colorScheme
     DetailSectionCard(title = title) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            items.forEachIndexed { index, item ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        color = colors.outlineVariant.copy(alpha = 0.6f)
-                    )
+        if (items.size == 1) {
+            KanjiDetailPanel(item = items.first(), showGlyph = true)
+        } else {
+            var selectedIndex by rememberSaveable(items) { mutableStateOf(0) }
+            val columns = items.size.coerceAtMost(KANJI_STRIP_MAX_COLUMNS)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Left-to-right so the tiles follow the order of the kanji in the word.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(
+                        modifier = Modifier.selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items.indices.chunked(columns).forEach { rowIndices ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowIndices.forEach { index ->
+                                    KanjiStripTile(
+                                        item = items[index],
+                                        selected = index == selectedIndex,
+                                        onClick = { selectedIndex = index },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(columns - rowIndices.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 }
-                KanjiInfoRow(item = item)
+                KanjiDetailPanel(item = items[selectedIndex.coerceIn(items.indices)])
             }
         }
     }
 }
 
+private const val KANJI_STRIP_MAX_COLUMNS = 5
+private val KANJI_GLOSS_SEPARATOR_REGEX = Regex("[/،,؛;]")
 private val KANJI_READING_SEPARATOR_REGEX = Regex("[・、,，;；\\s]+")
 private val KanjiGlyphTileShape = RoundedCornerShape(14.dp)
-private val KanjiRowShape = RoundedCornerShape(16.dp)
+
+/** First gloss of a kanji meaning, short enough for a strip tile. */
+private fun shortKanjiMeaning(meaning: String): String =
+    meaning.split(KANJI_GLOSS_SEPARATOR_REGEX).firstOrNull { it.isNotBlank() }.orEmpty().trim()
 
 private fun splitKanjiReadings(raw: String): List<String> =
     raw.split(KANJI_READING_SEPARATOR_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
@@ -2173,176 +2189,112 @@ private fun kanjiReadingAnnotated(reading: String, okuriganaColor: Color): Annot
         }
     }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KanjiInfoRow(item: KanjiInfo) {
+private fun KanjiStripTile(
+    item: KanjiInfo,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val gloss = remember(item.meaning) { shortKanjiMeaning(item.meaning) }
+    val contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface
+    Column(
+        modifier = modifier
+            .clip(KanjiGlyphTileShape)
+            .background(if (selected) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.55f))
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = item.displayCharacter(),
+            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp),
+            fontWeight = FontWeight.Bold,
+            color = contentColor
+        )
+        // Always laid out, so tiles without a meaning keep the same height.
+        Text(
+            text = forceRtlText(gloss),
+            style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Rtl),
+            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun KanjiDetailPanel(item: KanjiInfo, showGlyph: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val onReadings = remember(item.onYomi) { splitKanjiReadings(item.onYomi) }
     val kunReadings = remember(item.kunYomi) { splitKanjiReadings(item.kunYomi) }
-    val hasReadings = onReadings.isNotEmpty() || kunReadings.isNotEmpty()
-    var expanded by remember(item.character) { mutableStateOf(false) }
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        label = "kanjiRowArrow"
-    )
-    val dimColor = colors.onSurfaceVariant.copy(alpha = 0.5f)
-    val summary = remember(onReadings, kunReadings, dimColor) {
-        buildAnnotatedString {
-            val parts = listOfNotNull(onReadings.firstOrNull(), kunReadings.firstOrNull())
-            parts.forEachIndexed { i, reading ->
-                if (i > 0) append("・")
-                append(kanjiReadingAnnotated(reading, dimColor))
-            }
+    if (!showGlyph && item.meaning.isBlank() && onReadings.isEmpty() && kunReadings.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(DetailInnerShape)
+            .background(colors.surfaceVariant.copy(alpha = 0.55f))
+            .animateContentSize()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showGlyph) {
+            Text(
+                text = item.displayCharacter(),
+                style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp),
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface
+            )
         }
-    }
-    val stateLabel = if (expanded) "مفتوحة" else "مطوية"
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(KanjiRowShape)
-                .then(
-                    if (hasReadings) {
-                        Modifier
-                            .clickable(role = Role.Button) { expanded = !expanded }
-                            .semantics { stateDescription = stateLabel }
-                    } else {
-                        Modifier
-                    }
-                )
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(KanjiGlyphTileShape)
-                    .background(colors.surfaceVariant.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
+            if (item.meaning.isNotBlank()) {
                 Text(
-                    text = item.displayCharacter(),
-                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp),
-                    fontWeight = FontWeight.Bold,
+                    text = forceRtlText(item.meaning),
+                    style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Rtl),
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface
                 )
             }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (item.meaning.isNotBlank()) {
-                    Text(
-                        text = forceRtlText(item.meaning),
-                        style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Rtl),
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = if (expanded) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (summary.isNotEmpty()) {
-                    AnimatedVisibility(
-                        visible = !expanded,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
-                    ) {
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+            if (onReadings.isNotEmpty()) {
+                KanjiReadingLine(stringResource(R.string.detail_on_yomi_label), onReadings)
             }
-            if (hasReadings) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_detail_expand),
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .rotate(arrowRotation)
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded && hasReadings,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 72.dp, end = 4.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (onReadings.isNotEmpty()) {
-                    KanjiReadingGroup(
-                        label = stringResource(R.string.detail_on_yomi_label),
-                        readings = onReadings,
-                        filled = true
-                    )
-                }
-                if (kunReadings.isNotEmpty()) {
-                    KanjiReadingGroup(
-                        label = stringResource(R.string.detail_kun_yomi_label),
-                        readings = kunReadings,
-                        filled = false
-                    )
-                }
+            if (kunReadings.isNotEmpty()) {
+                KanjiReadingLine(stringResource(R.string.detail_kun_yomi_label), kunReadings)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KanjiReadingGroup(
-    label: String,
-    readings: List<String>,
-    filled: Boolean
-) {
+private fun KanjiReadingLine(label: String, readings: List<String>) {
     val colors = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val okuriganaColor = colors.onSurface.copy(alpha = 0.5f)
+    val text = remember(readings, okuriganaColor) {
+        buildAnnotatedString {
+            readings.forEachIndexed { index, reading ->
+                if (index > 0) append("・")
+                append(kanjiReadingAnnotated(reading, okuriganaColor))
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = label,
+            modifier = Modifier.alignByBaseline(),
             style = MaterialTheme.typography.labelMedium,
             color = colors.onSurfaceVariant
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            readings.forEach { reading ->
-                KanjiReadingChip(reading = reading, filled = filled)
-            }
-        }
-    }
-}
-
-@Composable
-private fun KanjiReadingChip(reading: String, filled: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    val textColor = if (filled) colors.onPrimaryContainer else colors.onSurface
-    val okuriganaColor = textColor.copy(alpha = 0.5f)
-    val text = remember(reading, okuriganaColor) { kanjiReadingAnnotated(reading, okuriganaColor) }
-    Surface(
-        shape = ShinjikaiUi.PillShape,
-        color = if (filled) colors.primaryContainer else Color.Transparent,
-        border = if (filled) null else BorderStroke(1.dp, colors.outlineVariant)
-    ) {
-        SelectionContainer {
+        SelectionContainer(modifier = Modifier.weight(1f, fill = false).alignByBaseline()) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium,
-                color = textColor,
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
+                color = colors.onSurface
             )
         }
     }

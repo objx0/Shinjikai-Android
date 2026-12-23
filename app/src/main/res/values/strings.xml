@@ -42,7 +42,6 @@
     <string name="commonness_a11y">الشيوع: %1$s، %2$d من %3$d</string>
 
     <string name="search_hint">اكتب باليابانية أو العربية أو بالروماجي</string>
-    <string name="search_recent_title">عمليات البحث الأخيرة</string>
     <string name="search_clear_history">مسح سجل البحث</string>
     <string name="search_remove_history">حذف هذا البحث</string>
     <string name="search_no_results">لا توجد نتائج</string>
@@ -95,12 +94,9 @@
     <string name="detail_saved">محفوظة</string>
     <string name="detail_anki_short">أنكي</string>
     <string name="detail_anki_added">أُضيفت</string>
-    <string name="detail_category_hint">اضغط لعرض كلمات من نفس النوع</string>
     <string name="bookmarks_export_chip">تصدير CSV</string>
     <string name="bookmarks_select_chip">تحديد</string>
     <string name="history_clear_all_chip">مسح الكل</string>
-    <string name="detail_meta_commonness">الشيوع</string>
-    <string name="detail_meta_level">المستوى</string>
     <plurals name="detail_examples_count">
         <item quantity="zero">لا أمثلة</item>
         <item quantity="one">مثال واحد</item>
@@ -230,4 +226,29 @@
     <string name="settings_delete_dictionary_title">حذف القاموس؟</string>
     <string name="settings_delete_dictionary_message">هل تريد إزالة %1$s وجميع مدخلاته المفهرسة من Shinjikai؟ لا يمكن التراجع عن هذا الإجراء.</string>
     <string name="settings_delete_dictionary_confirm" comment="Intentional duplicate of bookmarks_delete; this is the confirmation action for deleting a dictionary">حذف</string>
+
+    <!-- In-app dictionary updates -->
+    <string name="dictionary_update_title">تحديثات القاموس</string>
+    <string name="dictionary_update_check_now">تحقّق من التحديثات</string>
+    <string name="dictionary_update_status_never">لم يتم التحقق بعد</string>
+    <string name="dictionary_update_status_last_check">آخر تحقّق: %1$s</string>
+    <string name="dictionary_update_status_checking">جارٍ التحقق من التحديثات…</string>
+    <string name="dictionary_update_status_downloading">جارٍ تنزيل التحديث…</string>
+    <string name="dictionary_update_status_applying">جارٍ إضافة الكلمات الجديدة…</string>
+    <string name="dictionary_update_status_up_to_date">القاموس محدّث</string>
+    <string name="dictionary_update_status_updated">أُضيفت %1$s كلمة و%2$s صورة</string>
+    <string name="dictionary_update_status_unavailable">لا توجد تحديثات منشورة حاليًا</string>
+    <string name="dictionary_update_status_updated_words">أُضيفت %1$s كلمة جديدة</string>
+    <string name="dictionary_update_status_updated_entries">تم تحديث مدخلات القاموس</string>
+    <string name="settings_builtin_entry_count">%1$s مدخل</string>
+    <string name="dictionary_update_status_failed">تعذّر التحقق، تأكد من الاتصال</string>
+    <string name="dictionary_update_auto_title">التحديث التلقائي</string>
+    <string name="dictionary_update_auto_description">يتحقق عند فتح التطبيق مرة كل 12 ساعة، ويعمل القاموس دون اتصال كالمعتاد</string>
+    <string name="dictionary_update_dialog_title">تم تحديث القاموس</string>
+    <string name="dictionary_update_dialog_message">أُضيفت إلى القاموس كلمات جديدة من شنجكاي، وهي متاحة الآن في البحث دون اتصال.</string>
+    <string name="dictionary_update_dialog_words">كلمة جديدة</string>
+    <string name="dictionary_update_dialog_images">صورة جديدة</string>
+    <string name="dictionary_update_dialog_updated">عُدّل %1$s مدخل</string>
+    <string name="dictionary_update_dialog_removed">حُذف %1$s مدخل</string>
+    <string name="dictionary_update_dialog_confirm">حسنًا</string>
 </resources>

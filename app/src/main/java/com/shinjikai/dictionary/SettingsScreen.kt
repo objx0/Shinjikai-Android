@@ -1,5 +1,7 @@
 package com.shinjikai.dictionary
 
+import com.shinjikai.dictionary.ui.DictionaryUpdateStatus
+import com.shinjikai.dictionary.data.DictionaryUpdateResult
 import android.content.Intent
 import android.content.Context
 import android.net.Uri
@@ -650,9 +652,11 @@ fun LocalDictionaryScreenContent(
     onPickOfflineZip: () -> Unit,
     onToggleDictionary: (String, Boolean) -> Unit,
     onDeleteDictionary: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
     onGoBack: () -> Unit
 ) {
     val dictionaries = uiState.installedDictionaries
+    val updateStatusText = dictionaryUpdateStatusText(uiState.dictionaryUpdateStatus, uiState.lastDictionaryUpdate)
     val activeCount = dictionaries.count { it.enabled || it.isBuiltIn }
     val entryCountLabel = remember(uiState.offlineTermCount) {
         NumberFormat.getIntegerInstance().format(uiState.offlineTermCount)
@@ -741,7 +745,18 @@ fun LocalDictionaryScreenContent(
                                 dictionary = dictionary,
                                 isImporting = uiState.isImportingOfflineData,
                                 onToggle = { enabled -> onToggleDictionary(dictionary.id, enabled) },
-                                onDelete = { onDeleteDictionary(dictionary.id) }
+                                onDelete = { onDeleteDictionary(dictionary.id) },
+                                // Updates come from the Shinjikai data feed only, so the check
+                                // button lives on the built-in dictionary's own row.
+                                updateStatusText = if (dictionary.isBuiltIn) updateStatusText else null,
+                                updateStatusHighlighted = uiState.dictionaryUpdateStatus == DictionaryUpdateStatus.Updated,
+                                builtInSubtitle = if (uiState.offlineTermCount > 0) {
+                                    stringResource(R.string.settings_builtin_entry_count, formatCount(uiState.offlineTermCount))
+                                } else {
+                                    null
+                                },
+                                isCheckingUpdate = uiState.dictionaryUpdateStatus.isRunning,
+                                onCheckUpdate = if (dictionary.isBuiltIn) onCheckForUpdates else null
                             )
                             if (index < dictionaries.lastIndex) {
                                 HorizontalDivider(
@@ -824,6 +839,37 @@ fun LocalDictionaryScreenContent(
         }
     }
 }
+
+/** Status line for the built-in row; null when idle so the row shows its usual subtitle. */
+@Composable
+private fun dictionaryUpdateStatusText(
+    status: DictionaryUpdateStatus,
+    lastUpdate: DictionaryUpdateResult?
+): String? = when (status) {
+    DictionaryUpdateStatus.Idle -> null
+    DictionaryUpdateStatus.Checking -> stringResource(R.string.dictionary_update_status_checking)
+    DictionaryUpdateStatus.Downloading -> stringResource(R.string.dictionary_update_status_downloading)
+    DictionaryUpdateStatus.Applying -> stringResource(R.string.dictionary_update_status_applying)
+    DictionaryUpdateStatus.UpToDate -> stringResource(R.string.dictionary_update_status_up_to_date)
+    DictionaryUpdateStatus.Failed -> stringResource(R.string.dictionary_update_status_failed)
+    DictionaryUpdateStatus.Unavailable -> stringResource(R.string.dictionary_update_status_unavailable)
+    DictionaryUpdateStatus.Updated -> lastUpdate?.let { update ->
+        when {
+            update.addedImages > 0 -> stringResource(
+                R.string.dictionary_update_status_updated,
+                formatCount(update.addedWords),
+                formatCount(update.addedImages)
+            )
+            update.addedWords > 0 -> stringResource(
+                R.string.dictionary_update_status_updated_words,
+                formatCount(update.addedWords)
+            )
+            else -> stringResource(R.string.dictionary_update_status_updated_entries)
+        }
+    } ?: stringResource(R.string.dictionary_update_status_up_to_date)
+}
+
+private fun formatCount(value: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(value)
 
 @Composable
 private fun DictionaryStatTile(
@@ -956,7 +1002,12 @@ private fun InstalledDictionaryRow(
     dictionary: InstalledDictionaryUiItem,
     isImporting: Boolean,
     onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    updateStatusText: String? = null,
+    updateStatusHighlighted: Boolean = false,
+    builtInSubtitle: String? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: (() -> Unit)? = null
 ) {
     var showDeleteConfirmation by remember(dictionary.id) { mutableStateOf(false) }
     val canDelete = !dictionary.isBuiltIn && !isImporting
@@ -969,7 +1020,7 @@ private fun InstalledDictionaryRow(
         }
     )
     val subtitle = if (dictionary.isBuiltIn) {
-        dictionary.source
+        updateStatusText ?: builtInSubtitle ?: dictionary.source
     } else {
         dictionary.fileName ?: dictionary.source
     }
@@ -1008,36 +1059,42 @@ private fun InstalledDictionaryRow(
                 SettingsIconChip(iconRes = R.drawable.ic_nav_browse, size = 40.dp, shape = SettingsTileChipShape)
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = dictionary.name,
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // Line 1: name + tag together; line 2: one subtitle. Both start at the same edge.
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        DictionaryTag(
-                            text = if (dictionary.isBuiltIn) {
-                                stringResource(R.string.settings_builtin_tag)
-                            } else {
-                                "Yomitan"
-                            },
-                            highlighted = dictionary.isBuiltIn
-                        )
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            // Built-in shows a plain Arabic name; its tag names the data source.
+                            text = if (dictionary.isBuiltIn) {
+                                stringResource(R.string.settings_bundled_dictionary_source)
+                            } else {
+                                dictionary.name
+                            },
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!dictionary.isBuiltIn) {
+                            DictionaryTag(text = "Yomitan", highlighted = false)
+                        }
                     }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateStatusHighlighted) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (!dictionary.isBuiltIn) {
                     IconButton(
@@ -1060,6 +1117,33 @@ private fun InstalledDictionaryRow(
                         enabled = !isImporting,
                         modifier = Modifier.semantics { contentDescription = toggleLabel }
                     )
+                }
+                if (dictionary.isBuiltIn && onCheckUpdate != null) {
+                    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            IconButton(onClick = onCheckUpdate, enabled = !isImporting) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .background(ShinjikaiUi.tileChipColor(), SettingsTileChipShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_settings_refresh),
+                                        contentDescription = stringResource(R.string.dictionary_update_check_now),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -102,6 +102,9 @@ class BundledDictionaryInstaller(
                 Log.i(TAG, "Bundled dictionary import complete. importedCount=$importedCount")
 
                 dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_SIGNATURE, value = signature))
+                // A fresh bundle replaced every bundled row, including earlier in-app updates;
+                // forget the applied update so the feed is layered on top again.
+                dao.deleteMeta(DictionaryUpdater.META_APPLIED_VERSION)
                 dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_SOURCE, value = BUNDLED_SOURCE_LABEL))
                 imageRoot?.let { root ->
                     dao.upsertMeta(YomitanMetaEntity(key = OFFLINE_IMAGE_DIR_META_KEY, value = root))

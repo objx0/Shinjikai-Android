@@ -80,7 +80,7 @@ fun PrimaryBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = ShinjikaiUi.BottomBarMargin),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -93,7 +93,7 @@ fun PrimaryBottomBar(
             modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(ShinjikaiUi.BottomBarHeight)
         ) {
             Row(
                 modifier = Modifier
@@ -141,7 +141,7 @@ private fun FloatingNavItem(
             .selectable(selected = selected, onClick = onClick, role = Role.Tab)
             .animateContentSize(
                 animationSpec = spring(
-                    dampingRatio = 0.8f,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
             )

@@ -39,16 +39,6 @@ enum class AppRoute(val route: String, val screen: Screen) {
     }
 }
 
-fun String?.toScreen(): Screen {
-    return when {
-        this == null -> Screen.Search
-        this.startsWith(AppRoute.Detail.route) -> Screen.Detail
-        this.startsWith(AppRoute.Search.route) -> Screen.Search
-        this.startsWith(AppRoute.Browse.route) -> Screen.Browse
-        else -> AppRoute.entries.firstOrNull { it.route == this }?.screen ?: Screen.Search
-    }
-}
-
 fun buildSearchRoute(query: String? = null): String {
     val normalized = query?.trim().orEmpty()
     return if (normalized.isBlank()) {

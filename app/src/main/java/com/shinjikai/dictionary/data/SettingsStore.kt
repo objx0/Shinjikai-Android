@@ -30,6 +30,7 @@ class SettingsStore(
         val USE_OFFLINE_MODE = booleanPreferencesKey("use_offline_mode")
         val HAS_SEEN_INTRODUCTION = booleanPreferencesKey("has_seen_introduction")
         val SELECTED_ANKI_DECK_NAME = stringPreferencesKey("selected_anki_deck_name")
+        val AUTO_UPDATE_DICTIONARY = booleanPreferencesKey("auto_update_dictionary")
     }
 
     /**
@@ -44,7 +45,8 @@ class SettingsStore(
             hasSeenIntroduction = resolveHasSeenIntroduction(
                 legacySeen = cachePrefs.getBoolean("has_seen_introduction", false)
             ),
-            selectedAnkiDeckName = cachePrefs.getString("selected_anki_deck_name", "Shinjikai") ?: "Shinjikai"
+            selectedAnkiDeckName = cachePrefs.getString("selected_anki_deck_name", "Shinjikai") ?: "Shinjikai",
+            autoUpdateDictionary = cachePrefs.getBoolean("auto_update_dictionary", true)
         )
     }
 
@@ -65,7 +67,8 @@ class SettingsStore(
                 hasSeenIntroduction = resolveHasSeenIntroduction(
                     legacySeen = prefs[Keys.HAS_SEEN_INTRODUCTION] ?: false
                 ),
-                selectedAnkiDeckName = prefs[Keys.SELECTED_ANKI_DECK_NAME] ?: "Shinjikai"
+                selectedAnkiDeckName = prefs[Keys.SELECTED_ANKI_DECK_NAME] ?: "Shinjikai",
+                autoUpdateDictionary = prefs[Keys.AUTO_UPDATE_DICTIONARY] ?: true
             )
         }
         .onEach { settings ->
@@ -77,6 +80,7 @@ class SettingsStore(
                 .putBoolean("use_offline_mode", true)
                 .putBoolean("has_seen_introduction", settings.hasSeenIntroduction)
                 .putString("selected_anki_deck_name", settings.selectedAnkiDeckName)
+                .putBoolean("auto_update_dictionary", settings.autoUpdateDictionary)
                 .apply()
             syncIntroductionMarker(settings.hasSeenIntroduction)
         }
@@ -116,6 +120,11 @@ class SettingsStore(
         val normalized = name.trim().ifBlank { "Shinjikai" }
         context.settingsDataStore.edit { prefs -> prefs[Keys.SELECTED_ANKI_DECK_NAME] = normalized }
         cachePrefs.edit().putString("selected_anki_deck_name", normalized).apply()
+    }
+
+    suspend fun setAutoUpdateDictionary(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTO_UPDATE_DICTIONARY] = enabled }
+        cachePrefs.edit().putBoolean("auto_update_dictionary", enabled).apply()
     }
 
     private fun resolveHasSeenIntroduction(legacySeen: Boolean): Boolean {

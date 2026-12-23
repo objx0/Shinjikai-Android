@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,8 +161,14 @@ fun SearchScreenContent(
         }
     }
 
-    LaunchedEffect(uiState.term, uiState.resultMode, uiState.activeCategoryId, useOfflineMode) {
-        resultsListState.scrollToItem(0)
+    // Back to top only for a new search, not when the page is swiped back into view.
+    val resultsKey = "${uiState.term}|${uiState.resultMode}|${uiState.activeCategoryId}|$useOfflineMode"
+    var shownResultsKey by rememberSaveable { mutableStateOf(resultsKey) }
+    LaunchedEffect(resultsKey) {
+        if (shownResultsKey != resultsKey) {
+            shownResultsKey = resultsKey
+            resultsListState.scrollToItem(0)
+        }
     }
 
     Scaffold(
@@ -199,16 +206,7 @@ fun SearchScreenContent(
                         onClearCategory = { viewModel.clearCategorySearch() },
                         focusRequester = searchFocusRequester,
                         onFieldReady = { isSearchFieldReady = true },
-                        recentSearches = if (showLanding) {
-                            uiState.recentSearches.take(3).map { it.term }
-                        } else {
-                            emptyList()
-                        },
-                        onRecentClick = { recent ->
-                            viewModel.term = recent
-                            focusManager.clearFocus()
-                            viewModel.runSearchForTerm(recent)
-                        },
+                        onFocusRequestHandled = viewModel::consumeSearchFocusRequest,
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
@@ -654,8 +652,7 @@ private fun SearchTopDock(
     onClearCategory: () -> Unit,
     focusRequester: FocusRequester,
     onFieldReady: () -> Unit,
-    recentSearches: List<String>,
-    onRecentClick: (String) -> Unit,
+    onFocusRequestHandled: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -665,6 +662,7 @@ private fun SearchTopDock(
         if (searchFocusNonce > 0) {
             focusRequester.requestFocus()
             keyboardController?.show()
+            onFocusRequestHandled()
         }
     }
 
@@ -754,58 +752,7 @@ private fun SearchTopDock(
                     }
                 }
             )
-
-            if (recentSearches.isNotEmpty()) {
-                Column(
-                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.search_recent_title),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        recentSearches.forEach { recent ->
-                            RecentSearchChip(term = recent, onClick = { onRecentClick(recent) })
-                        }
-                    }
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun RecentSearchChip(term: String, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(ShinjikaiUi.PillShape)
-            .background(colors.surfaceVariant.copy(alpha = 0.45f))
-            .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_nav_history),
-            contentDescription = null,
-            tint = colors.onSurfaceVariant,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = term,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSecondaryContainer,
-            maxLines = 1
-        )
     }
 }
 

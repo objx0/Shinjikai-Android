@@ -6,6 +6,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,13 +26,25 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         consumeIncomingIntent(intent)
+        // Intro only on a fresh launch (not rotation / process restore); short version when opened
+        // from a link or the text-selection menu, where the user is waiting for a specific result.
+        val playIntro = savedInstanceState == null
+        val fastIntro = processTextQuery != null || externalDeepLink != null
         setContent {
-            ShinjikaiApp(
-                externalSearchTerm = processTextQuery,
-                externalDeepLink = externalDeepLink,
-                onExternalSearchTermConsumed = { processTextQuery = null },
-                onExternalDeepLinkConsumed = { externalDeepLink = null }
-            )
+            // Not saveable: rotating mid-intro must end it, not start it over.
+            var introVisible by remember { mutableStateOf(playIntro) }
+            Box(Modifier.fillMaxSize()) {
+                ShinjikaiApp(
+                    introVisible = introVisible,
+                    externalSearchTerm = processTextQuery,
+                    externalDeepLink = externalDeepLink,
+                    onExternalSearchTermConsumed = { processTextQuery = null },
+                    onExternalDeepLinkConsumed = { externalDeepLink = null }
+                )
+                if (introVisible) {
+                    LaunchIntro(fast = fastIntro, onFinished = { introVisible = false })
+                }
+            }
         }
     }
 

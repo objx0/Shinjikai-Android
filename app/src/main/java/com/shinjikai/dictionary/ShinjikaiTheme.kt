@@ -1,5 +1,11 @@
 package com.shinjikai.dictionary
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
@@ -72,30 +78,30 @@ private val ShinjikaiDarkColors = darkColorScheme(
     inversePrimary = Color(0xFF9B3C36),
     secondary = Color(0xFFD0BFBC),
     onSecondary = Color(0xFF342725),
-    secondaryContainer = Color(0xFF302725),
+    secondaryContainer = Color(0xFF3A302E),
     onSecondaryContainer = Color(0xFFF1E3E0),
     tertiary = Color(0xFFE2C36C),
     onTertiary = Color(0xFF3B2F00),
     tertiaryContainer = Color(0xFF534500),
     onTertiaryContainer = Color(0xFFFFE58F),
-    background = Color(0xFF0E0D0D),
+    background = Color(0xFF151212),
     onBackground = Color(0xFFF0EDEC),
-    surface = Color(0xFF171515),
+    surface = Color(0xFF201C1C),
     onSurface = Color(0xFFF0EDEC),
-    surfaceVariant = Color(0xFF242020),
+    surfaceVariant = Color(0xFF322C2C),
     onSurfaceVariant = Color(0xFFCFC5C3),
     surfaceTint = Color(0xFFFF9E98),
     inverseSurface = Color(0xFFF0EDEC),
     inverseOnSurface = Color(0xFF211B1A),
     outline = Color(0xFF8F7F7D),
-    outlineVariant = Color(0xFF3A3231),
-    surfaceBright = Color(0xFF2F2A2A),
-    surfaceDim = Color(0xFF0E0D0D),
-    surfaceContainerLowest = Color(0xFF0A0909),
-    surfaceContainerLow = Color(0xFF131111),
-    surfaceContainer = Color(0xFF171515),
-    surfaceContainerHigh = Color(0xFF1E1B1B),
-    surfaceContainerHighest = Color(0xFF242020),
+    outlineVariant = Color(0xFF463C3B),
+    surfaceBright = Color(0xFF3B3535),
+    surfaceDim = Color(0xFF151212),
+    surfaceContainerLowest = Color(0xFF100E0E),
+    surfaceContainerLow = Color(0xFF1B1717),
+    surfaceContainer = Color(0xFF201C1C),
+    surfaceContainerHigh = Color(0xFF2A2525),
+    surfaceContainerHighest = Color(0xFF322C2C),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF8F3934),
@@ -208,6 +214,20 @@ fun AppSettings.resolveDarkTheme(): Boolean {
     }
 }
 
+/**
+ * Status and navigation bar icons follow the app's own theme. enableEdgeToEdge() alone follows the
+ * phone's, which leaves dark icons on a dark page when the phone is light and the app is dark.
+ */
+@Composable
+internal fun SystemBarIcons(darkIcons: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    SideEffect {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = darkIcons
+        controller.isAppearanceLightNavigationBars = darkIcons
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.S)
 @Composable
 private fun createDynamicColorScheme(
@@ -261,7 +281,13 @@ object ShinjikaiUi {
     val PillShape = RoundedCornerShape(999.dp)
     val SectionShape = RoundedCornerShape(28.dp)
     val ScreenPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 16.dp)
-    val BottomBarClearance = 96.dp
+    val BottomBarHeight = 64.dp
+    val BottomBarMargin = 12.dp
+
+    /** Space scrolling content needs to end 16dp above the floating bar, in any system navigation mode. */
+    val BottomBarClearance: Dp
+        @Composable get() = BottomBarHeight + BottomBarMargin + 16.dp +
+            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val SuccessColor = Color(0xFF1F8A55)
 
     @Composable

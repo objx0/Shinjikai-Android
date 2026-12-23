@@ -56,6 +56,7 @@ fun ShinjikaiDialog(
     confirmEnabled: Boolean = true,
     @DrawableRes confirmIconRes: Int? = if (destructive) iconRes else null,
     dismissLabel: String = stringResource(R.string.action_cancel),
+    showDismissButton: Boolean = true,
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
@@ -151,7 +152,7 @@ fun ShinjikaiDialog(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                OutlinedButton(
+                if (showDismissButton) OutlinedButton(
                     onClick = onDismissRequest,
                     modifier = Modifier
                         .fillMaxWidth()
