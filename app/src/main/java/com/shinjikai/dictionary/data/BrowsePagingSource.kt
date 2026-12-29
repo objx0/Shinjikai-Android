@@ -5,21 +5,23 @@ import androidx.paging.PagingState
 
 class BrowsePagingSource(
     private val yomitanDao: YomitanDao,
-    /** When set, the list starts at the first reading >= this value (kana-row jump). */
-    private val startReading: String? = null
+    /** When set, the list starts at the first sort key >= this value (kana jump). */
+    private val startKey: String? = null
 ) : PagingSource<BrowsePageKey, SearchItem>() {
     override suspend fun load(
         params: LoadParams<BrowsePageKey>
     ): LoadResult<BrowsePageKey, SearchItem> {
-        val key = params.key ?: startReading?.let {
-            BrowsePageKey(reading = it, expression = "", id = Int.MIN_VALUE)
-        }
+        val key = params.key ?: BrowsePageKey(
+            sortKey = startKey.orEmpty(),
+            expression = "",
+            id = Int.MIN_VALUE
+        )
         val limit = params.loadSize.coerceAtLeast(30)
         return runCatching {
             val rows = yomitanDao.browseTermsAfter(
-                lastReading = key?.reading,
-                lastExpression = key?.expression,
-                lastId = key?.id,
+                lastSortKey = key.sortKey,
+                lastExpression = key.expression,
+                lastId = key.id,
                 limit = limit
             )
             LoadResult.Page(
@@ -29,7 +31,7 @@ class BrowsePagingSource(
                     ?.takeIf { rows.size == limit }
                     ?.let { row ->
                         BrowsePageKey(
-                            reading = row.reading,
+                            sortKey = browseSortKey(row.reading, row.expression),
                             expression = row.expression,
                             id = row.id
                         )
@@ -44,7 +46,7 @@ class BrowsePagingSource(
 }
 
 data class BrowsePageKey(
-    val reading: String,
+    val sortKey: String,
     val expression: String,
     val id: Int
 )

@@ -40,6 +40,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -86,13 +87,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -684,7 +686,7 @@ private fun ClickableDefinitionText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
-    onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = {}
+    asParagraph: Boolean = false
 ) {
     val referenceColor = MaterialTheme.colorScheme.primary
     val referenceMarkerColor = referenceColor.copy(alpha = REFERENCE_MARKER_ALPHA)
@@ -712,8 +714,7 @@ private fun ClickableDefinitionText(
             color = defaultColor,
             textAlign = textAlign,
             maxLines = maxLines,
-            overflow = overflow,
-            onTextLayout = onTextLayout
+            overflow = overflow
         )
         return
     }
@@ -737,7 +738,7 @@ private fun ClickableDefinitionText(
         }
     }
 
-    if (maxLines != Int.MAX_VALUE) {
+    if (asParagraph || maxLines != Int.MAX_VALUE) {
         var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
         ClickableText(
             text = annotatedText,
@@ -750,10 +751,7 @@ private fun ClickableDefinitionText(
             style = style.copy(color = defaultColor, textAlign = textAlign),
             maxLines = maxLines,
             overflow = overflow,
-            onTextLayout = { result ->
-                layout = result
-                onTextLayout(result)
-            },
+            onTextLayout = { layout = it },
             onClick = { offset ->
                 annotatedText
                     .getStringAnnotations(GLOSSARY_REFERENCE_ANNOTATION_TAG, offset, offset)
@@ -821,6 +819,62 @@ private fun ClickableDefinitionText(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Collapsing must hide at least this many lines; a shorter leftover is simply shown. */
+private const val MIN_HIDDEN_DEFINITION_LINES = 3
+
+/** Definition text that collapses to [collapsedLines], but only when that hides a worthwhile amount. */
+@Composable
+private fun CollapsibleDefinitionText(
+    text: String,
+    references: List<GlossaryReference>,
+    collapsedLines: Int,
+    onReferenceClick: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    val style = MaterialTheme.typography.bodyLarge.copy(
+        color = MaterialTheme.colorScheme.onSurface,
+        textAlign = TextAlign.Right,
+        textDirection = TextDirection.Rtl,
+        fontSize = 17.sp,
+        lineHeight = 29.sp
+    )
+    val textMeasurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier = modifier) {
+        val width = constraints.maxWidth
+        val collapsible = remember(text, style, width, textMeasurer) {
+            val lineCount = textMeasurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                constraints = Constraints(maxWidth = width)
+            ).lineCount
+            lineCount >= collapsedLines + MIN_HIDDEN_DEFINITION_LINES
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ClickableDefinitionText(
+                text = text,
+                references = references,
+                style = style,
+                textAlign = TextAlign.Right,
+                onReferenceClick = onReferenceClick,
+                maxLines = if (collapsible && !expanded) collapsedLines else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+                // Same line breaks collapsed and expanded, so expanding only adds lines.
+                asParagraph = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (collapsible) {
+                DetailExpandToggle(expanded = expanded, onClick = { expanded = !expanded })
             }
         }
     }
@@ -1536,29 +1590,39 @@ private fun DetailCategoryChip(
     }
 }
 
+/** Small show more / show less link; sits under the text it expands. */
 @Composable
-private fun DetailOutlinedPillButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp),
-        shape = ShinjikaiUi.PillShape,
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+private fun DetailExpandToggle(expanded: Boolean, onClick: () -> Unit) {
+    val color = MaterialTheme.colorScheme.primary
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "expandToggleArrow"
+    )
+    Row(
+        modifier = Modifier
+            // Lines the label up with the text above despite the ripple padding.
+            .offset(x = (-10).dp)
+            .heightIn(min = 32.dp)
+            .clip(ShinjikaiUi.PillShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
+        Text(
+            text = stringResource(if (expanded) R.string.detail_show_less else R.string.detail_show_more),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = color
+        )
+        Icon(
+            painter = painterResource(R.drawable.ic_detail_expand),
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier
+                .size(16.dp)
+                .rotate(arrowRotation)
+        )
     }
 }
 
@@ -1569,22 +1633,11 @@ private fun DefinitionsCard(
     content: DefinitionContent,
     onGlossaryReferenceClick: (Int) -> Unit
 ) {
-    var expanded by remember(content.text) { mutableStateOf(false) }
-    val definition = content.text
-    val canExpand = definition.length > 260 || definition.count { it == '\n' } >= 4
     DetailSectionCard(title = title) {
-        ClickableDefinitionText(
-            text = definition,
+        CollapsibleDefinitionText(
+            text = content.text,
             references = content.references,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                color = MaterialTheme.colorScheme.onSurface,
-                textDirection = TextDirection.Rtl,
-                fontSize = 17.sp,
-                lineHeight = 29.sp
-            ),
-            textAlign = TextAlign.Right,
-            maxLines = if (expanded) Int.MAX_VALUE else 6,
-            overflow = TextOverflow.Ellipsis,
+            collapsedLines = 6,
             onReferenceClick = onGlossaryReferenceClick,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
         )
@@ -1601,12 +1654,6 @@ private fun DefinitionsCard(
                     )
                 }
             }
-        }
-        if (canExpand) {
-            DetailOutlinedPillButton(
-                text = if (expanded) stringResource(R.string.detail_show_less) else stringResource(R.string.detail_show_more),
-                onClick = { expanded = !expanded }
-            )
         }
     }
 }
@@ -1723,11 +1770,18 @@ private fun MeaningEntriesCard(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant
                 )
-                MeaningNumberBadge(number = entries.size)
+                if (entries.size > 1) {
+                    Text(
+                        text = arabicPluralStringResource(R.plurals.detail_meanings_count, entries.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
             }
             entries.forEachIndexed { index, entry ->
                 MeaningEntryCard(
-                    entryNumber = index + 1,
+                    // A lone meaning needs no number.
+                    entryNumber = if (entries.size > 1) index + 1 else null,
                     entry = entry,
                     notePrefix = notePrefix,
                     onImageClick = onImageClick,
@@ -1740,28 +1794,15 @@ private fun MeaningEntriesCard(
     }
 }
 
-/** Round badge showing [number] as a kanji numeral (一, 二 … 十三); widens into a pill for two-character numerals. */
+/** Dictionary a meaning was taken from, e.g. 明鏡. */
 @Composable
-private fun MeaningNumberBadge(number: Int) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .heightIn(min = 30.dp)
-            .widthIn(min = 30.dp)
-            .clip(ShinjikaiUi.PillShape)
-            .background(colors.primaryContainer)
-            .padding(horizontal = 6.dp)
-            .semantics { contentDescription = number.toString() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = toKanjiNumeral(number),
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
-            color = colors.onPrimaryContainer,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-    }
+private fun MeaningSourceLabel(source: String, modifier: Modifier = Modifier) {
+    Text(
+        text = source,
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 private val KANJI_DIGITS = charArrayOf('〇', '一', '二', '三', '四', '五', '六', '七', '八', '九')
@@ -1781,7 +1822,7 @@ internal fun toKanjiNumeral(number: Int): String {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun MeaningEntryCard(
-    entryNumber: Int,
+    entryNumber: Int?,
     entry: DetailMeaningEntry,
     notePrefix: String,
     onImageClick: (String) -> Unit,
@@ -1789,8 +1830,6 @@ private fun MeaningEntryCard(
     onExampleWordClick: (Int) -> Unit,
     onRelatedWordClick: (RelatedWordItem) -> Unit
 ) {
-    var definitionExpanded by remember(entry.definition) { mutableStateOf(false) }
-    var definitionCanExpand by remember(entry.definition) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1801,49 +1840,43 @@ private fun MeaningEntryCard(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MeaningNumberBadge(number = entryNumber)
-                if (entry.source.isNotBlank()) {
+            if (entryNumber != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = entry.source,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        text = stringResource(R.string.detail_meaning_number, entryNumber),
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
                     )
+                    if (entry.source.isNotBlank()) {
+                        MeaningSourceLabel(source = entry.source)
+                    }
                 }
             }
-            ClickableDefinitionText(
-                text = entry.definition,
-                references = entry.definitionReferences,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    color = colors.onSurface,
-                    textDirection = TextDirection.Rtl,
-                    fontSize = 17.sp,
-                    lineHeight = 29.sp
-                ),
-                textAlign = TextAlign.Right,
-                onReferenceClick = onGlossaryReferenceClick,
-                maxLines = if (definitionExpanded) Int.MAX_VALUE else 3,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { textLayoutResult ->
-                    if (!definitionExpanded) {
-                        definitionCanExpand = textLayoutResult.hasVisualOverflow || textLayoutResult.lineCount > 3
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (definitionCanExpand) {
-                DetailOutlinedPillButton(
-                    text = if (definitionExpanded) {
-                        stringResource(R.string.detail_show_less)
-                    } else {
-                        stringResource(R.string.detail_show_more)
-                    },
-                    onClick = { definitionExpanded = !definitionExpanded }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CollapsibleDefinitionText(
+                    text = entry.definition,
+                    references = entry.definitionReferences,
+                    collapsedLines = 3,
+                    onReferenceClick = onGlossaryReferenceClick,
+                    modifier = Modifier.weight(1f)
                 )
+                if (entryNumber == null && entry.source.isNotBlank()) {
+                    MeaningSourceLabel(
+                        source = entry.source,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .widthIn(max = 88.dp)
+                    )
+                }
             }
             if (entry.note.isNotBlank()) {
                 ClickableDefinitionText(
@@ -1917,7 +1950,7 @@ private fun MeaningEntryCard(
                 HorizontalDivider(color = colors.outlineVariant)
                 DetailSectionTitle(
                     text = stringResource(R.string.detail_meaning_examples_title),
-                    trailing = pluralStringResource(R.plurals.detail_examples_count, entry.examples.size, entry.examples.size)
+                    trailing = arabicPluralStringResource(R.plurals.detail_examples_count, entry.examples.size)
                 )
                 ExampleList(
                     items = entry.examples,
@@ -2412,7 +2445,7 @@ private fun ExamplesCard(
 ) {
     DetailSectionCard(
         title = title,
-        trailing = pluralStringResource(R.plurals.detail_examples_count, items.size, items.size)
+        trailing = arabicPluralStringResource(R.plurals.detail_examples_count, items.size)
     ) {
         ExampleList(
             items = items,
@@ -2441,15 +2474,15 @@ private fun ExampleList(
             Spacer(modifier = Modifier.height(8.dp))
         }
         if (visibleCount < items.size) {
-            DetailOutlinedPillButton(
-                text = stringResource(R.string.detail_show_more),
+            DetailExpandToggle(
+                expanded = false,
                 onClick = {
                     visibleCount = (visibleCount + EXAMPLES_PAGE_SIZE).coerceAtMost(items.size)
                 }
             )
         } else if (items.size > initiallyVisible) {
-            DetailOutlinedPillButton(
-                text = stringResource(R.string.detail_show_less),
+            DetailExpandToggle(
+                expanded = true,
                 onClick = { visibleCount = initiallyVisible.coerceAtMost(items.size) }
             )
         }

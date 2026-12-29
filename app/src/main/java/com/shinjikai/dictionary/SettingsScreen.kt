@@ -50,6 +50,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,7 +114,9 @@ import com.shinjikai.dictionary.integration.AnkiExporter
 import com.shinjikai.dictionary.ui.SettingsUiState
 import com.shinjikai.dictionary.ui.InstalledDictionaryUiItem
 import com.shinjikai.dictionary.ui.ShinjikaiViewModel
-import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,6 +129,9 @@ private val SettingsTileChipShape = RoundedCornerShape(14.dp)
 
 private const val ShinjikaiWebsiteUrl = "https://shinjikai.app"
 private const val ShinjikaiSourceUrl = "https://github.com/objx0/Shinjikai-Android"
+
+/** Empty space at the end of the settings page: the gap above the bottom bar plus the footer padding. */
+private val SettingsSpareGap = 20.dp
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,6 +160,15 @@ fun SettingsScreenContent(
     val ankiFallback = stringResource(R.string.settings_anki_exporter_description)
     val ankiSubtitle = settings.selectedAnkiDeckName.ifBlank { ankiFallback }
 
+    // The page stays still when everything fits above the bottom bar. The last few dp of overflow are
+    // only the gap over the bar; real overflow (large font, landscape, split screen) still scrolls.
+    val scrollState = rememberScrollState()
+    val spareGapPx = with(LocalDensity.current) { SettingsSpareGap.roundToPx() }
+    val needsScroll by remember(spareGapPx) { derivedStateOf { scrollState.maxValue > spareGapPx } }
+    LaunchedEffect(needsScroll) {
+        if (!needsScroll) scrollState.scrollTo(0)
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -151,7 +177,7 @@ fun SettingsScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState, enabled = needsScroll)
                 .padding(
                     start = 16.dp,
                     top = 8.dp,
@@ -653,8 +679,13 @@ fun LocalDictionaryScreenContent(
     onToggleDictionary: (String, Boolean) -> Unit,
     onDeleteDictionary: (String) -> Unit,
     onCheckForUpdates: () -> Unit,
+    onLeave: () -> Unit,
     onGoBack: () -> Unit
 ) {
+    val currentOnLeave by rememberUpdatedState(onLeave)
+    DisposableEffect(Unit) {
+        onDispose { currentOnLeave() }
+    }
     val dictionaries = uiState.installedDictionaries
     val updateStatusText = dictionaryUpdateStatusText(uiState.dictionaryUpdateStatus, uiState.lastDictionaryUpdate)
     val activeCount = dictionaries.count { it.enabled || it.isBuiltIn }
@@ -663,12 +694,13 @@ fun LocalDictionaryScreenContent(
     }
     val lastUpdateLabel = remember(uiState.offlineLastImportEpochMs) {
         uiState.offlineLastImportEpochMs?.let {
-            DateFormat.getDateInstance(DateFormat.MEDIUM).format(it)
+            formatArabicDate(it)
         } ?: "—"
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.shinjikaiPageBackground(),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Column(
@@ -749,13 +781,16 @@ fun LocalDictionaryScreenContent(
                                 // Updates come from the Shinjikai data feed only, so the check
                                 // button lives on the built-in dictionary's own row.
                                 updateStatusText = if (dictionary.isBuiltIn) updateStatusText else null,
-                                updateStatusHighlighted = uiState.dictionaryUpdateStatus == DictionaryUpdateStatus.Updated,
+                                updateStatus = if (dictionary.isBuiltIn) {
+                                    uiState.dictionaryUpdateStatus
+                                } else {
+                                    DictionaryUpdateStatus.Idle
+                                },
                                 builtInSubtitle = if (uiState.offlineTermCount > 0) {
                                     stringResource(R.string.settings_builtin_entry_count, formatCount(uiState.offlineTermCount))
                                 } else {
                                     null
                                 },
-                                isCheckingUpdate = uiState.dictionaryUpdateStatus.isRunning,
                                 onCheckUpdate = if (dictionary.isBuiltIn) onCheckForUpdates else null
                             )
                             if (index < dictionaries.lastIndex) {
@@ -840,17 +875,140 @@ fun LocalDictionaryScreenContent(
     }
 }
 
-/** Status line for the built-in row; null when idle so the row shows its usual subtitle. */
+/** "21 ديسمبر"; the year is added only when it isn't the current one. */
+private fun formatArabicDate(epochMs: Long): String {
+    val calendar = Calendar.getInstance()
+    val currentYear = calendar.get(Calendar.YEAR)
+    calendar.timeInMillis = epochMs
+    val pattern = if (calendar.get(Calendar.YEAR) == currentYear) "d MMMM" else "d MMMM yyyy"
+    return SimpleDateFormat(pattern, Locale.forLanguageTag("ar-u-nu-latn")).format(Date(epochMs))
+}
+
+private enum class UpdateButtonState { Check, Running, UpToDate, Done, Retry }
+
+/**
+ * Checks for new words and says how it went in the same spot: "تحديث", a spinner, then "محدّث" / "تم",
+ * or "أعد" after a failure. Tapping the result checks again.
+ */
+@Composable
+private fun DictionaryUpdateButton(
+    status: DictionaryUpdateStatus,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val state = when (status) {
+        DictionaryUpdateStatus.Idle -> UpdateButtonState.Check
+        DictionaryUpdateStatus.UpToDate -> UpdateButtonState.UpToDate
+        DictionaryUpdateStatus.Updated -> UpdateButtonState.Done
+        DictionaryUpdateStatus.Failed, DictionaryUpdateStatus.Unavailable -> UpdateButtonState.Retry
+        else -> UpdateButtonState.Running
+    }
+    val container by animateColorAsState(
+        targetValue = when (state) {
+            UpdateButtonState.Check -> colors.primaryContainer
+            UpdateButtonState.Running -> colors.surfaceVariant
+            else -> Color.Transparent
+        },
+        label = "updateButtonContainer"
+    )
+    val runCheck = onClick
+    val checkLabel = stringResource(R.string.dictionary_update_check_now)
+    val upToDateLabel = stringResource(R.string.dictionary_update_status_up_to_date)
+    val runningLabel = stringResource(R.string.dictionary_update_status_checking)
+    Surface(
+        onClick = onClick,
+        enabled = enabled && state != UpdateButtonState.Running,
+        shape = ShinjikaiUi.PillShape,
+        color = container,
+        border = if (state == UpdateButtonState.Retry) BorderStroke(1.dp, colors.outlineVariant) else null,
+        modifier = Modifier.clearAndSetSemantics {
+            role = Role.Button
+            contentDescription = when (state) {
+                UpdateButtonState.Running -> runningLabel
+                UpdateButtonState.UpToDate -> "$upToDateLabel. $checkLabel"
+                else -> checkLabel
+            }
+            liveRegion = LiveRegionMode.Polite
+            if (enabled && state != UpdateButtonState.Running) {
+                onClick(label = checkLabel) {
+                    runCheck()
+                    true
+                }
+            } else {
+                disabled()
+            }
+        }
+    ) {
+        AnimatedContent(
+            targetState = state,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            contentAlignment = Alignment.Center,
+            label = "updateButtonContent"
+        ) { shown ->
+            // Finished states have no pill around them, so they need less padding.
+            val isResult = shown == UpdateButtonState.UpToDate || shown == UpdateButtonState.Done
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = if (isResult) 6.dp else 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (shown == UpdateButtonState.Running) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                } else {
+                    val contentColor = when (shown) {
+                        UpdateButtonState.Check -> colors.onPrimaryContainer
+                        UpdateButtonState.UpToDate -> colors.onSurfaceVariant
+                        UpdateButtonState.Done -> colors.primary
+                        else -> colors.onSurface
+                    }
+                    if (isResult) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_settings_check),
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            when (shown) {
+                                UpdateButtonState.UpToDate -> R.string.dictionary_update_button_up_to_date
+                                UpdateButtonState.Done -> R.string.dictionary_update_button_done
+                                UpdateButtonState.Retry -> R.string.dictionary_update_button_retry
+                                else -> R.string.dictionary_update_button_check
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Status line for the built-in row; null when there is no news, so the row shows its usual subtitle. */
 @Composable
 private fun dictionaryUpdateStatusText(
     status: DictionaryUpdateStatus,
     lastUpdate: DictionaryUpdateResult?
 ): String? = when (status) {
-    DictionaryUpdateStatus.Idle -> null
+    // "Up to date" is said by the button.
+    DictionaryUpdateStatus.Idle, DictionaryUpdateStatus.UpToDate -> null
     DictionaryUpdateStatus.Checking -> stringResource(R.string.dictionary_update_status_checking)
     DictionaryUpdateStatus.Downloading -> stringResource(R.string.dictionary_update_status_downloading)
     DictionaryUpdateStatus.Applying -> stringResource(R.string.dictionary_update_status_applying)
-    DictionaryUpdateStatus.UpToDate -> stringResource(R.string.dictionary_update_status_up_to_date)
     DictionaryUpdateStatus.Failed -> stringResource(R.string.dictionary_update_status_failed)
     DictionaryUpdateStatus.Unavailable -> stringResource(R.string.dictionary_update_status_unavailable)
     DictionaryUpdateStatus.Updated -> lastUpdate?.let { update ->
@@ -1004,9 +1162,8 @@ private fun InstalledDictionaryRow(
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
     updateStatusText: String? = null,
-    updateStatusHighlighted: Boolean = false,
+    updateStatus: DictionaryUpdateStatus = DictionaryUpdateStatus.Idle,
     builtInSubtitle: String? = null,
-    isCheckingUpdate: Boolean = false,
     onCheckUpdate: (() -> Unit)? = null
 ) {
     var showDeleteConfirmation by remember(dictionary.id) { mutableStateOf(false) }
@@ -1087,7 +1244,7 @@ private fun InstalledDictionaryRow(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (updateStatusHighlighted) {
+                        color = if (updateStatus == DictionaryUpdateStatus.Updated) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1118,32 +1275,12 @@ private fun InstalledDictionaryRow(
                         modifier = Modifier.semantics { contentDescription = toggleLabel }
                     )
                 }
-                if (dictionary.isBuiltIn && onCheckUpdate != null) {
-                    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        if (isCheckingUpdate) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            IconButton(onClick = onCheckUpdate, enabled = !isImporting) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .background(ShinjikaiUi.tileChipColor(), SettingsTileChipShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_settings_refresh),
-                                        contentDescription = stringResource(R.string.dictionary_update_check_now),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                if (onCheckUpdate != null) {
+                    DictionaryUpdateButton(
+                        status = updateStatus,
+                        enabled = !isImporting,
+                        onClick = onCheckUpdate
+                    )
                 }
             }
         }
@@ -1221,7 +1358,8 @@ fun AnkiExporterSettingsScreenContent(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.shinjikaiPageBackground(),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Column(

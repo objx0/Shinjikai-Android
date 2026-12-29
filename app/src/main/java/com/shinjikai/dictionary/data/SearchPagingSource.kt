@@ -8,7 +8,8 @@ data class SearchRequestSpec(
     val mode: ResultMode,
     val query: String = "",
     val categoryId: Int? = null,
-    val categoryName: String? = null
+    val categoryName: String? = null,
+    val categorySort: CategorySort = CategorySort.Commonness
 )
 
 class SearchPagingSource(
@@ -23,7 +24,8 @@ class SearchPagingSource(
             ResultMode.Category -> {
                 val categoryId = spec.categoryId
                     ?: return LoadResult.Error(IllegalStateException("Missing category id"))
-                repository.loadCategory(id = categoryId, page = pageIndex).map { it.members }
+                repository.loadCategory(id = categoryId, page = pageIndex, sort = spec.categorySort)
+                    .map { it.members }
             }
             ResultMode.None -> Result.success(SearchWordsResponse())
         }

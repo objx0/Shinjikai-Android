@@ -220,7 +220,7 @@ class LocalYomitanSource(
         }
     }
 
-    override suspend fun loadCategory(id: Int, page: Int): Result<LoadCategoryResponse> {
+    override suspend fun loadCategory(id: Int, page: Int, sort: CategorySort): Result<LoadCategoryResponse> {
         return runIoCatching {
             val categories = loadCategories().getOrThrow().categories
             val category = categories.firstOrNull { it.id == id } ?: CategoryRef(id = id, name = "تصنيف")
@@ -231,6 +231,7 @@ class LocalYomitanSource(
             val pageCount = if (totalCount == 0) 0 else ((totalCount + pageSize - 1) / pageSize)
             val pageRows = yomitanDao.loadCategoryTermsPaged(
                 categoryId = id,
+                sortByKana = sort == CategorySort.Kana,
                 limit = pageSize,
                 offset = offset
             )

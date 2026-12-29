@@ -19,7 +19,8 @@ private const val PREVIEW_MAX_MEANING_LENGTH = 22
 data class ImportPreviewEntry(
     val expression: String,
     val reading: String,
-    val meaning: String
+    val meaning: String,
+    val difficulty: Int = 0
 )
 
 internal data class JsonLineInput(
@@ -126,7 +127,8 @@ class RawShinjikaiImporter(
                                         ImportPreviewEntry(
                                             expression = expression,
                                             reading = if (reading != expression) reading else "",
-                                            meaning = meaning
+                                            meaning = meaning,
+                                            difficulty = mapped.entity.difficulty
                                         )
                                     } else {
                                         null
@@ -235,7 +237,7 @@ class RawShinjikaiImporter(
                         if (owned.isNotEmpty()) {
                             yomitanDao.deleteCategoryRefsForTerms(owned)
                             yomitanDao.deleteTermsFtsByIds(owned)
-                            yomitanDao.deleteTermsByIds(owned)
+                            yomitanDao.removeTermsByIds(owned)
                             removed += owned.size
                         }
                     }
@@ -324,7 +326,7 @@ class RawShinjikaiImporter(
         buffer: MutableList<YomitanTermEntity>,
         categoryBuffer: MutableList<YomitanTermCategoryEntity>
     ) {
-        yomitanDao.upsertAll(buffer)
+        yomitanDao.upsertTerms(buffer)
         yomitanDao.upsertAllFts(buffer.map { it.toFts() })
         if (categoryBuffer.isNotEmpty()) {
             yomitanDao.upsertCategoryRefs(categoryBuffer)
@@ -336,7 +338,7 @@ class RawShinjikaiImporter(
     private suspend fun replaceSource(sourceLabel: String) {
         yomitanDao.deleteCategoryRefsForSource(sourceLabel)
         yomitanDao.deleteTermsFtsForSource(sourceLabel)
-        yomitanDao.deleteTermsForSource(sourceLabel)
+        yomitanDao.removeTermsForSource(sourceLabel)
     }
 
     private fun YomitanTermEntity.toFts(): YomitanTermFtsEntity {

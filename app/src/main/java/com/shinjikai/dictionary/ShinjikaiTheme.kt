@@ -2,7 +2,9 @@ package com.shinjikai.dictionary
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,6 +52,14 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -78,30 +88,30 @@ private val ShinjikaiDarkColors = darkColorScheme(
     inversePrimary = Color(0xFF9B3C36),
     secondary = Color(0xFFD0BFBC),
     onSecondary = Color(0xFF342725),
-    secondaryContainer = Color(0xFF3A302E),
+    secondaryContainer = Color(0xFF4E302D),
     onSecondaryContainer = Color(0xFFF1E3E0),
     tertiary = Color(0xFFE2C36C),
     onTertiary = Color(0xFF3B2F00),
     tertiaryContainer = Color(0xFF534500),
     onTertiaryContainer = Color(0xFFFFE58F),
-    background = Color(0xFF151212),
+    background = Color(0xFF181111),
     onBackground = Color(0xFFF0EDEC),
-    surface = Color(0xFF201C1C),
+    surface = Color(0xFF261C1B),
     onSurface = Color(0xFFF0EDEC),
-    surfaceVariant = Color(0xFF322C2C),
-    onSurfaceVariant = Color(0xFFCFC5C3),
+    surfaceVariant = Color(0xFF3A2D2B),
+    onSurfaceVariant = Color(0xFFD3C6C3),
     surfaceTint = Color(0xFFFF9E98),
     inverseSurface = Color(0xFFF0EDEC),
     inverseOnSurface = Color(0xFF211B1A),
     outline = Color(0xFF8F7F7D),
-    outlineVariant = Color(0xFF463C3B),
-    surfaceBright = Color(0xFF3B3535),
-    surfaceDim = Color(0xFF151212),
-    surfaceContainerLowest = Color(0xFF100E0E),
-    surfaceContainerLow = Color(0xFF1B1717),
-    surfaceContainer = Color(0xFF201C1C),
-    surfaceContainerHigh = Color(0xFF2A2525),
-    surfaceContainerHighest = Color(0xFF322C2C),
+    outlineVariant = Color(0xFF4A3937),
+    surfaceBright = Color(0xFF443533),
+    surfaceDim = Color(0xFF181111),
+    surfaceContainerLowest = Color(0xFF110C0B),
+    surfaceContainerLow = Color(0xFF1F1716),
+    surfaceContainer = Color(0xFF261C1B),
+    surfaceContainerHigh = Color(0xFF322625),
+    surfaceContainerHighest = Color(0xFF3A2D2B),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF8F3934),
@@ -116,30 +126,30 @@ private val ShinjikaiLightColors = lightColorScheme(
     inversePrimary = Color(0xFFFF9E98),
     secondary = Color(0xFF715B58),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF0E5E3),
+    secondaryContainer = Color(0xFFF6DCD7),
     onSecondaryContainer = Color(0xFF2A1917),
     tertiary = Color(0xFF765B00),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFFE39D),
     onTertiaryContainer = Color(0xFF251A00),
-    background = Color(0xFFFAF8F7),
+    background = Color(0xFFFBF6F4),
     onBackground = Color(0xFF211B1A),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF211B1A),
-    surfaceVariant = Color(0xFFF1ECEB),
+    surfaceVariant = Color(0xFFF5EAE7),
     onSurfaceVariant = Color(0xFF5D504E),
     surfaceTint = Color(0xFF9B3C36),
     inverseSurface = Color(0xFF362F2E),
     inverseOnSurface = Color(0xFFFBEEEC),
     outline = Color(0xFF7A6866),
-    outlineVariant = Color(0xFFE1D8D6),
+    outlineVariant = Color(0xFFEBDAD6),
     surfaceBright = Color(0xFFFFFFFF),
-    surfaceDim = Color(0xFFE3DCDA),
+    surfaceDim = Color(0xFFE8DAD6),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFBF8F7),
-    surfaceContainer = Color(0xFFF6F2F1),
-    surfaceContainerHigh = Color(0xFFF1ECEB),
-    surfaceContainerHighest = Color(0xFFEBE5E4),
+    surfaceContainerLow = Color(0xFFFCF8F6),
+    surfaceContainer = Color(0xFFFAF3F1),
+    surfaceContainerHigh = Color(0xFFF8EFED),
+    surfaceContainerHighest = Color(0xFFF2E6E3),
     error = Color(0xFFBA1A1A),
     onError = Color.White,
     errorContainer = Color(0xFFFFDAD6),
@@ -225,6 +235,16 @@ internal fun SystemBarIcons(darkIcons: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = darkIcons
         controller.isAppearanceLightNavigationBars = darkIcons
+    }
+}
+
+/** Keeps the display awake while [enabled]. */
+@Composable
+internal fun KeepScreenOn(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        view.keepScreenOn = enabled
+        onDispose { view.keepScreenOn = false }
     }
 }
 
@@ -318,15 +338,9 @@ object ShinjikaiUi {
     @Composable
     fun isLightScheme(): Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
-    /**
-     * Bento tile fill. In light mode a tonal grey-pink fill on the off-white background reads as
-     * sunken/disabled, so tiles use the same white surface as other cards; dark keeps the tonal lift.
-     */
+    /** Bento tile fill. Opaque, so tiles match the other cards wherever they sit on the page gradient. */
     @Composable
-    fun tileColor(): Color {
-        val colors = MaterialTheme.colorScheme
-        return if (isLightScheme()) colors.surface else colors.surfaceVariant.copy(alpha = 0.45f)
-    }
+    fun tileColor(): Color = MaterialTheme.colorScheme.surface
 
     /** Icon chip inside tiles/cards: soft brand tint in light mode so it doesn't vanish into the card. */
     @Composable
@@ -334,6 +348,46 @@ object ShinjikaiUi {
         val colors = MaterialTheme.colorScheme
         return if (isLightScheme()) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceVariant
     }
+}
+
+/** The page gradient settles into the plain background at this fraction of the window height. */
+private const val PAGE_GRADIENT_END = 0.52f
+private const val PAGE_GRADIENT_STEPS = 10
+
+/**
+ * Page background: the theme's container tone at the top, easing into the plain background.
+ * Drawn in window coordinates, so nested screens and the root line up with no seam under the
+ * status bar. Built from scheme roles, so dynamic colours get their own version.
+ */
+@Composable
+fun Modifier.shinjikaiPageBackground(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val top = if (ShinjikaiUi.isLightScheme()) {
+        lerp(colors.primaryContainer, colors.primary, 0.10f)
+    } else {
+        colors.primaryContainer
+    }
+    val bottom = colors.background
+    val stops = remember(top, bottom) {
+        Array(PAGE_GRADIENT_STEPS + 1) { step ->
+            val x = step / PAGE_GRADIENT_STEPS.toFloat()
+            // Smoothstep easing: no visible edge where the gradient starts or ends.
+            x to lerp(top, bottom, x * x * (3f - 2f * x))
+        }
+    }
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    var windowY by remember { mutableFloatStateOf(0f) }
+    return this
+        .onGloballyPositioned { windowY = it.positionInWindow().y }
+        .drawBehind {
+            drawRect(
+                Brush.verticalGradient(
+                    colorStops = stops,
+                    startY = -windowY,
+                    endY = windowHeight * PAGE_GRADIENT_END - windowY
+                )
+            )
+        }
 }
 
 @Composable

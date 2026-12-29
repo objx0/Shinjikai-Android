@@ -3,6 +3,7 @@ package com.shinjikai.dictionary
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -66,19 +67,60 @@ internal fun CommonnessIndicator(
             color = colors.onSecondaryContainer,
             maxLines = 1
         )
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(COMMONNESS_MAX) { index ->
-                    val filled = index < difficulty
-                    Row(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(
-                                color = if (filled) colors.primary else colors.outlineVariant,
-                                shape = CircleShape
-                            )
-                    ) {}
-                }
+        CommonnessDotRow(difficulty)
+    }
+}
+
+/** Dots only, for compact rows. */
+@Composable
+internal fun CommonnessDots(difficulty: Int, modifier: Modifier = Modifier) {
+    if (difficulty !in 1..COMMONNESS_MAX) return
+    val description = stringResource(
+        R.string.commonness_a11y,
+        stringResource(commonnessLevelRes(difficulty)),
+        difficulty,
+        COMMONNESS_MAX
+    )
+    CommonnessDotRow(
+        difficulty = difficulty,
+        modifier = modifier.clearAndSetSemantics { contentDescription = description }
+    )
+}
+
+/** Level word and dots on one line, without a tile. */
+@Composable
+internal fun CommonnessInline(difficulty: Int, modifier: Modifier = Modifier) {
+    if (difficulty !in 1..COMMONNESS_MAX) return
+    val levelLabel = stringResource(commonnessLevelRes(difficulty))
+    val description = stringResource(R.string.commonness_a11y, levelLabel, difficulty, COMMONNESS_MAX)
+    Row(
+        modifier = modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = levelLabel,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        CommonnessDotRow(difficulty)
+    }
+}
+
+@Composable
+private fun CommonnessDotRow(difficulty: Int, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(COMMONNESS_MAX) { index ->
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(
+                            color = if (index < difficulty) colors.primary else colors.outlineVariant,
+                            shape = CircleShape
+                        )
+                )
             }
         }
     }

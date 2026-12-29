@@ -69,7 +69,7 @@ class YomitanImporter(
                                 importedCount += 1
 
                                 if (buffer.size >= 1200) {
-                                    yomitanDao.upsertAll(buffer)
+                                    yomitanDao.upsertTerms(buffer)
                                     yomitanDao.upsertAllFts(buffer.map { it.toFts() })
                                     buffer.clear()
                                 }
@@ -80,7 +80,7 @@ class YomitanImporter(
                     }
 
                     if (buffer.isNotEmpty()) {
-                        yomitanDao.upsertAll(buffer)
+                        yomitanDao.upsertTerms(buffer)
                         yomitanDao.upsertAllFts(buffer.map { it.toFts() })
                         buffer.clear()
                     }
@@ -155,7 +155,7 @@ class YomitanImporter(
                                 importedCount += 1
 
                                 if (buffer.size >= 1200) {
-                                    yomitanDao.upsertAll(buffer)
+                                    yomitanDao.upsertTerms(buffer)
                                     yomitanDao.upsertAllFts(buffer.map { it.toFts() })
                                     buffer.clear()
                                 }
@@ -164,7 +164,7 @@ class YomitanImporter(
                     }
 
                     if (buffer.isNotEmpty()) {
-                        yomitanDao.upsertAll(buffer)
+                        yomitanDao.upsertTerms(buffer)
                         yomitanDao.upsertAllFts(buffer.map { it.toFts() })
                         buffer.clear()
                     }
@@ -187,7 +187,7 @@ class YomitanImporter(
     private suspend fun replaceSource(sourceLabel: String) {
         yomitanDao.deleteCategoryRefsForSource(sourceLabel)
         yomitanDao.deleteTermsFtsForSource(sourceLabel)
-        yomitanDao.deleteTermsForSource(sourceLabel)
+        yomitanDao.removeTermsForSource(sourceLabel)
     }
 
     private suspend fun parseTermBank(

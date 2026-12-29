@@ -13,14 +13,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -30,6 +28,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.shinjikai.dictionary.data.browseSortKey
+import com.shinjikai.dictionary.data.browseKanaOf
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,7 +61,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
@@ -57,8 +70,18 @@ import com.shinjikai.dictionary.data.SearchItem
 import com.shinjikai.dictionary.ui.ShinjikaiViewModel
 import kotlinx.coroutines.flow.Flow
 
-/** Gojūon row starts; the browse list is sorted by reading, so each is a valid jump key. */
-private val KanaRows = listOf("あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ")
+/** Gojūon rows; the browse list is sorted by reading, so every kana here is a valid jump target. */
+private val KanaRows = listOf(
+    "あいうえお", "かきくけこ", "さしすせそ", "たちつてと", "なにぬねの",
+    "はひふへほ", "まみむめも", "やゆよ", "らりるれろ", "わをん"
+)
+private val FirstKana = KanaRows.first().first()
+
+private const val ENTRY_CONTENT_TYPE = "dictionary-entry"
+private const val KANA_STRIP_KEY = "browse-kana"
+/** Position of the kana strip: right after the page header. */
+private const val KANA_STRIP_INDEX = 1
+private val WordListRadius = 28.dp
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -71,15 +94,39 @@ fun BrowseScreenContent(
 ) {
     val entries = browseFlow.collectAsLazyPagingItems()
     val refreshState = entries.loadState.refresh
-    val startReading by viewModel.browseStartReading.collectAsState()
-    val selectedRow = startReading ?: KanaRows.first()
+    val startKana by viewModel.browseStartKana.collectAsState()
     val listState = rememberLazyListState()
     var jumpNonce by remember { mutableIntStateOf(0) }
 
+    val showLoading = refreshState is LoadState.Loading && entries.itemCount == 0
+    val showEmpty = refreshState is LoadState.NotLoading && entries.itemCount == 0
+    val refreshError = refreshState as? LoadState.Error
+    val firstEntryIndex = KANA_STRIP_INDEX + 1 + listOf(showLoading, showEmpty, refreshError != null).count { it }
+
+    // The strip follows the first word below it. A tapped kana wins until the list is dragged,
+    // so the old position doesn't flash while the new words load.
+    val visibleKana by remember(entries, firstEntryIndex) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val stripBottom = visible.firstOrNull { it.key == KANA_STRIP_KEY }?.let { it.offset + it.size } ?: 0
+            visible.firstOrNull { it.contentType == ENTRY_CONTENT_TYPE && it.offset + it.size > stripBottom }
+                ?.let { it.index - firstEntryIndex }
+                ?.takeIf { it in 0 until entries.itemCount }
+                ?.let(entries::peek)
+                ?.let { browseKanaOf(browseSortKey(it.kana, it.primaryWriting)) }
+        }
+    }
+    var tappedKana by remember { mutableStateOf<Char?>(null) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(isDragged) {
+        if (isDragged) tappedKana = null
+    }
+    val selectedKana = tappedKana ?: visibleKana ?: startKana ?: FirstKana
+
     LaunchedEffect(jumpNonce) {
-        if (jumpNonce > 0) {
-            // Header, random tile and kana card come first; land on the row caption.
-            listState.animateScrollToItem(3)
+        // With the header still showing, the list already starts right below the strip.
+        if (jumpNonce > 0 && listState.firstVisibleItemIndex >= KANA_STRIP_INDEX) {
+            listState.scrollToItem(KANA_STRIP_INDEX)
         }
     }
 
@@ -93,42 +140,31 @@ fun BrowseScreenContent(
                 .padding(padding)
                 .padding(horizontal = 16.dp),
             state = listState,
-            contentPadding = PaddingValues(
-                top = 8.dp,
-                bottom = ShinjikaiUi.BottomBarClearance
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(bottom = ShinjikaiUi.BottomBarClearance)
         ) {
             item(key = "browse-header") {
                 ShinjikaiTabHeader(
                     title = stringResource(R.string.browse_title),
                     subtitle = stringResource(R.string.browse_count, totalEntries),
-                    kanji = stringResource(R.string.browse_kanji)
+                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    actions = { RandomEntryButton(onClick = onOpenShuffle) }
                 )
             }
 
-            item(key = "browse-random") {
-                RandomEntryTile(onClick = onOpenShuffle)
-            }
-
-            item(key = "browse-kana") {
-                KanaJumpCard(
-                    selected = selectedRow,
-                    onSelect = { row ->
-                        viewModel.setBrowseStartReading(if (row == KanaRows.first()) null else row)
+            stickyHeader(key = KANA_STRIP_KEY) {
+                KanaJumpStrip(
+                    selected = selectedKana,
+                    onSelect = { kana ->
+                        tappedKana = kana
+                        viewModel.setBrowseStartKana(kana.takeIf { it != FirstKana })
                         jumpNonce++
-                    }
+                    },
+                    // The top gap keeps the strip off the status bar while it is pinned.
+                    modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
                 )
             }
 
-            item(key = "browse-caption") {
-                ShinjikaiSectionCaption(
-                    text = stringResource(R.string.browse_row_caption, selectedRow),
-                    trailing = stringResource(R.string.browse_sorted_by_reading)
-                )
-            }
-
-            if (refreshState is LoadState.Loading) {
+            if (showLoading) {
                 item(key = "browse-loading") {
                     Box(
                         modifier = Modifier
@@ -141,7 +177,7 @@ fun BrowseScreenContent(
                 }
             }
 
-            if (refreshState is LoadState.NotLoading && entries.itemCount == 0) {
+            if (showEmpty) {
                 item(key = "browse-empty") {
                     ShinjikaiEmptyState(
                         title = stringResource(R.string.browse_empty),
@@ -151,7 +187,7 @@ fun BrowseScreenContent(
                 }
             }
 
-            (refreshState as? LoadState.Error)?.let { error ->
+            refreshError?.let { error ->
                 item(key = "browse-refresh-error") {
                     TextButton(
                         onClick = { entries.retry() },
@@ -164,15 +200,17 @@ fun BrowseScreenContent(
 
             items(
                 count = entries.itemCount,
-                key = { index -> entries[index]?.id ?: "browse-$index" },
-                contentType = { "dictionary-entry" }
+                key = { index -> entries.peek(index)?.id ?: "browse-$index" },
+                contentType = { ENTRY_CONTENT_TYPE }
             ) { index ->
                 val item = entries[index] ?: return@items
-                DictionaryEntryCard(
+                DictionaryWordRow(
                     item = item,
                     onClick = { onOpenDetails(item) },
-                    modifier = Modifier,
-                    previewMaxLines = 2
+                    modifier = Modifier.wordListSegment(
+                        isLast = index == entries.itemCount - 1,
+                        cardTop = { listState.wordCardTopIn(firstEntryIndex + index) }
+                    )
                 )
             }
 
@@ -203,133 +241,167 @@ fun BrowseScreenContent(
     }
 }
 
+/**
+ * Where the word card starts, measured from the top of the row at [itemIndex]: the bottom of the
+ * kana strip. Negative once the row is below that edge.
+ */
+private fun LazyListState.wordCardTopIn(itemIndex: Int): Float {
+    val visible = layoutInfo.visibleItemsInfo
+    val row = visible.firstOrNull { it.index == itemIndex } ?: return Float.NEGATIVE_INFINITY
+    val strip = visible.firstOrNull { it.key == KANA_STRIP_KEY } ?: return Float.NEGATIVE_INFINITY
+    return (strip.offset + strip.size - row.offset).toFloat()
+}
+
+/**
+ * One row's slice of a single outlined card. The list is far too long to be one item, so each row
+ * draws its part. The card's round top stays put under the kana strip and the rows scroll out
+ * beneath it, so nothing shows behind the strip. [cardTop] is read while drawing: scrolling only
+ * redraws the rows.
+ */
 @Composable
-private fun RandomEntryTile(onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = ShinjikaiUi.SectionShape,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant)
-    ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 80.dp)
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(colors.primaryContainer, RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_browse_shuffle),
-                    contentDescription = null,
-                    tint = colors.onPrimaryContainer,
-                    modifier = Modifier.size(22.dp)
-                )
+private fun Modifier.wordListSegment(isLast: Boolean, cardTop: () -> Float): Modifier {
+    val fill = MaterialTheme.colorScheme.surface
+    val line = MaterialTheme.colorScheme.outlineVariant
+    return drawWithCache {
+        val radius = WordListRadius.toPx()
+        val inset = WordRowInset.toPx()
+        // Half of the stroke falls outside the clip, which leaves a 1dp edge.
+        val stroke = 2.dp.toPx()
+        val bottom = if (isLast) size.height else size.height + 2 * radius
+        val card = Path()
+        onDrawWithContent {
+            val top = cardTop().coerceAtLeast(-2 * radius)
+            // Scrolled out completely.
+            if (top >= size.height) return@onDrawWithContent
+            card.reset()
+            card.addRoundRect(RoundRect(0f, top, size.width, bottom, CornerRadius(radius)))
+            clipRect {
+                clipPath(card) {
+                    drawRect(fill)
+                    if (!isLast) {
+                        drawLine(
+                            color = line,
+                            start = Offset(inset, size.height),
+                            end = Offset(size.width - inset, size.height),
+                            strokeWidth = stroke
+                        )
+                    }
+                    this@onDrawWithContent.drawContent()
+                    drawPath(card, color = line, style = Stroke(width = stroke))
+                }
             }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.browse_random),
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.browse_random_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
-            Icon(
-                painter = painterResource(R.drawable.ic_settings_chevron),
-                contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
         }
     }
 }
 
 @Composable
-private fun KanaJumpCard(
-    selected: String,
-    onSelect: (String) -> Unit
+private fun RandomEntryButton(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = stringResource(R.string.browse_random)
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(ShinjikaiUi.PillShape)
+            .background(colors.surface)
+            .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_browse_shuffle),
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = stringResource(R.string.browse_random_short),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface
+        )
+    }
+}
+
+/** Two-step kana index: the ten gojūon rows, then the kana of the selected row. */
+@Composable
+private fun KanaJumpStrip(
+    selected: Char,
+    onSelect: (Char) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
+    val selectedRow = KanaRows.firstOrNull { selected in it } ?: KanaRows.last()
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = ShinjikaiUi.SectionShape,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = stringResource(R.string.browse_jump_title),
-                modifier = Modifier.padding(horizontal = 4.dp),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant
+            Row(modifier = Modifier.fillMaxWidth().selectableGroup()) {
+                KanaRows.forEach { row ->
+                    KanaCell(
+                        kana = row.first(),
+                        isSelected = row == selectedRow,
+                        selectedFill = colors.primary,
+                        selectedText = colors.onPrimary,
+                        onClick = { onSelect(row.first()) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                color = colors.outlineVariant
             )
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                KanaRows.chunked(5).forEach { rowKeys ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowKeys.forEach { kana ->
-                            val isSelected = kana == selected
-                            val label = stringResource(R.string.browse_jump_row_a11y, kana)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .clip(ShinjikaiUi.PillShape)
-                                    .background(if (isSelected) colors.primary else colors.background)
-                                    .then(
-                                        if (isSelected) {
-                                            Modifier
-                                        } else {
-                                            Modifier.border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
-                                        }
-                                    )
-                                    .selectable(
-                                        selected = isSelected,
-                                        role = Role.RadioButton,
-                                        onClick = { onSelect(kana) }
-                                    )
-                                    .semantics { contentDescription = label },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = kana,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = FontFamily.Default,
-                                        fontSize = 17.sp
-                                    ),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) colors.onPrimary else colors.onSurface,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
+            Row(modifier = Modifier.fillMaxWidth().selectableGroup()) {
+                selectedRow.forEach { kana ->
+                    KanaCell(
+                        kana = kana,
+                        isSelected = kana == selected,
+                        selectedFill = colors.primaryContainer,
+                        selectedText = colors.onPrimaryContainer,
+                        onClick = { onSelect(kana) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KanaCell(
+    kana: Char,
+    isSelected: Boolean,
+    selectedFill: Color,
+    selectedText: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(R.string.browse_jump_row_a11y, kana.toString())
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(ShinjikaiUi.PillShape)
+            .background(if (isSelected) selectedFill else Color.Transparent)
+            .selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = kana.toString(),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = FontFamily.Default,
+                fontSize = 16.sp
+            ),
+            fontWeight = FontWeight.Bold,
+            color = if (isSelected) selectedText else MaterialTheme.colorScheme.onSurface
+        )
     }
 }

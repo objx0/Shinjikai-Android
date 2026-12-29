@@ -10,8 +10,7 @@ import androidx.room.PrimaryKey
     tableName = "yomitan_terms",
     indices = [
         Index(value = ["expression"]),
-        Index(value = ["reading"]),
-        Index(value = ["reading", "expression", "id"], name = "index_yomitan_terms_browse")
+        Index(value = ["reading"])
     ]
 )
 data class YomitanTermEntity(
@@ -26,7 +25,31 @@ data class YomitanTermEntity(
     val detailsJson: String? = null,
     val jlpt: Int = 0,
     /** Normalized Arabic phrases used for ranking; see [ArabicSearch.buildSearchText]. */
-    val searchText: String = ""
+    val searchText: String = "",
+    /** Unused; replaced by [YomitanHeadwordEntity]. Kept because dropping a column rewrites every row. */
+    val sortKey: String = ""
+)
+
+/**
+ * The few short fields that counting, browsing and picking words need. Rows of `yomitan_terms` carry the
+ * whole entry as JSON, so scanning that table reads hundreds of MB; this one is a few MB.
+ * Written together with the terms; see YomitanTermWrites.kt.
+ */
+@Entity(
+    tableName = "yomitan_headwords",
+    indices = [
+        Index(value = ["sortKey", "expression", "termId"], name = "index_yomitan_headwords_browse")
+    ]
+)
+data class YomitanHeadwordEntity(
+    @PrimaryKey val termId: Int,
+    /** Browse order; see [browseSortKey]. */
+    val sortKey: String,
+    val expression: String,
+    val reading: String,
+    val difficulty: Int,
+    val source: String,
+    val enabled: Boolean
 )
 
 data class YomitanTermListRow(

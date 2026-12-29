@@ -178,10 +178,12 @@ fun ShinjikaiApp(
     }
 
     SystemBarIcons(darkIcons = !introVisible && !settings.resolveDarkTheme())
+    // The import is one transaction: if the phone sleeps and the app is closed, it starts over.
+    KeepScreenOn(enabled = viewModel.isImportingOfflineData)
     ShinjikaiTheme(settings = settings, supportsDynamicColor = supportsDynamicColor) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(color = MaterialTheme.colorScheme.background) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().shinjikaiPageBackground()) {
                     NavHost(
                         navController = navController,
                         startDestination = AppRoute.Search.route,
@@ -336,6 +338,7 @@ fun ShinjikaiApp(
                                 onToggleDictionary = viewModel::setDictionaryEnabled,
                                 onDeleteDictionary = viewModel::deleteDictionary,
                                 onCheckForUpdates = viewModel::checkForDictionaryUpdates,
+                                onLeave = viewModel::clearDictionaryUpdateStatus,
                                 onGoBack = { navController.popBackStack() }
                             )
                         }
@@ -375,8 +378,13 @@ fun ShinjikaiApp(
                             popEnterTransition = { detailPopEnterTransition() },
                             popExitTransition = { detailPopExitTransition() }
                         ) {
+                            val categorySort by viewModel.categorySort.collectAsStateWithLifecycle()
+                            val categoryTotalCount by viewModel.categoryTotalCount.collectAsStateWithLifecycle()
                             CategoryResultsScreen(
                                 categoryName = viewModel.categoryScreenName.orEmpty(),
+                                totalCount = categoryTotalCount,
+                                sort = categorySort,
+                                onSortChange = viewModel::setCategorySort,
                                 results = viewModel.categoryResults,
                                 onOpenDetails = {
                                     focusManager.clearFocus()
@@ -531,8 +539,8 @@ private fun IntroductionScreen(
     val colors = MaterialTheme.colorScheme
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = colors.background
+        modifier = Modifier.fillMaxSize().shinjikaiPageBackground(),
+        color = Color.Transparent
     ) {
         Column(
             modifier = Modifier
@@ -1188,6 +1196,8 @@ private fun DetailScreenContent(
     )
 
     Scaffold(
+        modifier = Modifier.shinjikaiPageBackground(),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         DetailScreenBody(

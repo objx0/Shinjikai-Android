@@ -126,23 +126,25 @@ interface YomitanDao {
 
     @Query(
         """
-        SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE enabled = 1
-            AND (expression <> '' OR reading <> '')
+        SELECT t.id, t.expression, t.reading, t.glossary, t.difficulty
+        FROM yomitan_headwords h
+        CROSS JOIN yomitan_terms t ON t.id = h.termId
+        WHERE h.sortKey >= :lastSortKey
             AND (
-                :lastReading IS NULL
-                OR reading > :lastReading
-                OR (reading = :lastReading AND expression > :lastExpression)
-                OR (reading = :lastReading AND expression = :lastExpression AND id > :lastId)
+                h.sortKey > :lastSortKey
+                OR h.expression > :lastExpression
+                OR (h.expression = :lastExpression AND h.termId > :lastId)
             )
-        ORDER BY reading ASC, expression ASC, id ASC
+            AND h.enabled = 1
+            AND (h.expression <> '' OR h.reading <> '')
+        ORDER BY h.sortKey ASC, h.expression ASC, h.termId ASC
         LIMIT :limit
         """
     )
     suspend fun browseTermsAfter(
-        lastReading: String?,
-        lastExpression: String?,
-        lastId: Int?,
+        lastSortKey: String,
+        lastExpression: String,
+        lastId: Int,
         limit: Int
     ): List<YomitanTermListRow>
 
@@ -193,12 +195,17 @@ interface YomitanDao {
         WHERE c.categoryId = :categoryId
             AND t.enabled = 1
             AND (t.expression <> '' OR t.reading <> '')
-        ORDER BY t.id ASC
+        ORDER BY
+            CASE WHEN :sortByKana THEN 0 WHEN t.difficulty BETWEEN 1 AND 5 THEN t.difficulty ELSE 0 END DESC,
+            CASE WHEN t.reading <> '' THEN t.reading ELSE t.expression END ASC,
+            t.expression ASC,
+            t.id ASC
         LIMIT :limit OFFSET :offset
         """
     )
     suspend fun loadCategoryTermsPaged(
         categoryId: Int,
+        sortByKana: Boolean,
         limit: Int,
         offset: Int
     ): List<YomitanTermListRow>
@@ -215,22 +222,29 @@ interface YomitanDao {
     )
     suspend fun countCategoryTerms(categoryId: Int): Int
 
+    /** Writes only the terms table; use [upsertTerms] so the headwords stay in step. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<YomitanTermEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHeadwords(items: List<YomitanHeadwordEntity>)
+
+    @Query("DELETE FROM yomitan_headwords WHERE source = :source")
+    suspend fun deleteHeadwordsForSource(source: String)
+
+    @Query("DELETE FROM yomitan_headwords WHERE termId IN (:ids)")
+    suspend fun deleteHeadwordsByIds(ids: List<Int>)
+
+    @Query("UPDATE yomitan_headwords SET enabled = :enabled WHERE source = :source")
+    suspend fun setHeadwordsEnabled(source: String, enabled: Boolean)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAllFts(items: List<YomitanTermFtsEntity>)
 
-    @Query("DELETE FROM yomitan_terms")
-    suspend fun clearTerms()
-
-    @Query("DELETE FROM yomitan_terms_fts")
-    suspend fun clearTermsFts()
-
-    @Query("SELECT COUNT(*) FROM yomitan_terms WHERE expression <> '' OR reading <> ''")
+    @Query("SELECT COUNT(*) FROM yomitan_headwords WHERE expression <> '' OR reading <> ''")
     suspend fun countTerms(): Int
 
-    @Query("SELECT COUNT(*) FROM yomitan_terms WHERE source = :source")
+    @Query("SELECT COUNT(*) FROM yomitan_headwords WHERE source = :source")
     suspend fun countTermsBySource(source: String): Int
 
     @Query("SELECT COUNT(*) FROM yomitan_terms_fts WHERE rowid IN (SELECT id FROM yomitan_terms WHERE source = :source)")
@@ -249,7 +263,7 @@ interface YomitanDao {
     /** Terms eligible for the search landing (word of the day / suggestions). */
     @Query(
         """
-        SELECT COUNT(*) FROM yomitan_terms
+        SELECT COUNT(*) FROM yomitan_headwords
         WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty
         """
     )
@@ -258,9 +272,12 @@ interface YomitanDao {
     @Query(
         """
         SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty
-        ORDER BY id ASC
-        LIMIT 1 OFFSET :offset
+        WHERE id = (
+            SELECT termId FROM yomitan_headwords
+            WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty
+            ORDER BY termId ASC
+            LIMIT 1 OFFSET :offset
+        )
         """
     )
     suspend fun loadFeaturedTermAt(minDifficulty: Int, offset: Int): YomitanTermListRow?
@@ -268,9 +285,12 @@ interface YomitanDao {
     @Query(
         """
         SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty AND id <> :excludeId
-        ORDER BY RANDOM()
-        LIMIT :limit
+        WHERE id IN (
+            SELECT termId FROM yomitan_headwords
+            WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty AND termId <> :excludeId
+            ORDER BY RANDOM()
+            LIMIT :limit
+        )
         """
     )
     suspend fun loadRandomFeaturedTerms(minDifficulty: Int, excludeId: Int, limit: Int): List<YomitanTermListRow>

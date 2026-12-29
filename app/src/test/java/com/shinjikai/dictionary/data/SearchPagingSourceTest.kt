@@ -74,7 +74,7 @@ class SearchPagingSourceTest {
             error("Not needed in this test")
         }
 
-        override suspend fun loadCategory(id: Int, page: Int): Result<LoadCategoryResponse> {
+        override suspend fun loadCategory(id: Int, page: Int, sort: CategorySort): Result<LoadCategoryResponse> {
             error("Not needed in this test")
         }
     }

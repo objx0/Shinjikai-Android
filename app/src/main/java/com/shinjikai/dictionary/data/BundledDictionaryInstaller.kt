@@ -17,7 +17,6 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 data class BundledDictionaryInstallResult(
     val available: Boolean,
     val dictionaryImported: Boolean,
-    val imagesInstalled: Boolean,
     val importedCount: Int = 0
 )
 
@@ -42,12 +41,26 @@ class BundledDictionaryInstaller(
                 if (jsonlPaths.isEmpty()) {
                     return@withContext BundledDictionaryInstallResult(
                         available = false,
-                        dictionaryImported = false,
-                        imagesInstalled = false
+                        dictionaryImported = false
                     )
                 }
 
                 val dao = database.yomitanDao()
+                val signature = buildAssetSignature(jsonlPaths, schemaVersion = BUNDLED_DATA_SCHEMA)
+                val storedSignature = dao.getMetaValue(META_BUNDLED_SIGNATURE)
+                // Counting the search table reads all of it, so a bundle that passed once isn't checked again.
+                if (
+                    !force &&
+                    (storedSignature == null || storedSignature == signature) &&
+                    dao.getMetaValue(META_BUNDLED_VERIFIED) == signature &&
+                    dao.countTermsBySource(BUNDLED_SOURCE_LABEL) > 0
+                ) {
+                    return@withContext BundledDictionaryInstallResult(
+                        available = true,
+                        dictionaryImported = false
+                    )
+                }
+
                 val existingBundledCount = dao.countTermsBySource(BUNDLED_SOURCE_LABEL)
                 var existingBundledFtsCount = runCatching {
                     dao.countFtsTermsBySource(BUNDLED_SOURCE_LABEL)
@@ -62,30 +75,20 @@ class BundledDictionaryInstaller(
                     }.getOrDefault(0)
                 }
 
-                val signature = buildAssetSignature(jsonlPaths, schemaVersion = BUNDLED_DATA_SCHEMA)
-                val storedSignature = dao.getMetaValue(META_BUNDLED_SIGNATURE)
                 // Null = installed by an older build that predates the signature; keep it.
                 val bundleChanged = storedSignature != null && storedSignature != signature
 
                 if (!force && !bundleChanged && existingBundledCount > 0 && existingBundledFtsCount == existingBundledCount) {
+                    dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_VERIFIED, value = signature))
                     Log.i(TAG, "Bundled dictionary already installed; skipping import.")
                     return@withContext BundledDictionaryInstallResult(
                         available = true,
-                        dictionaryImported = false,
-                        imagesInstalled = false
+                        dictionaryImported = false
                     )
                 }
 
-                val imageArchivePaths = findImageArchiveAssetPaths()
-                val installedImages = installBundledImagesIfNeeded(
-                    imageArchivePaths = imageArchivePaths,
-                    force = force,
-                    onProgress = onProgress
-                )
-                val imageRoot = installedImages?.root ?: findImageAssetRoot()
-
-                onProgress(context.getString(R.string.offline_import_phase_index), 0.08f)
-                Log.i(TAG, "Starting bundled dictionary import. imageRoot=$imageRoot")
+                onProgress(context.getString(R.string.offline_import_phase_index), INDEX_PROGRESS_START)
+                Log.i(TAG, "Starting bundled dictionary import.")
                 val totalBytes = jsonlPaths.sumOf { path -> assetByteLength(path) }.coerceAtLeast(1L)
                 val bytesRead = AtomicLong(0L)
                 val importedCount = importer.importFromJsonLineStreams(
@@ -93,7 +96,6 @@ class BundledDictionaryInstaller(
                         JsonLineInput(path) { openDictionaryAsset(path, bytesRead) }
                     },
                     sourceLabel = BUNDLED_SOURCE_LABEL,
-                    offlineImageRoot = imageRoot,
                     onEntryImported = { count, preview ->
                         val fraction = (bytesRead.get().toFloat() / totalBytes).coerceIn(0f, 1f)
                         onIndexing(count, INDEX_PROGRESS_START + fraction * INDEX_PROGRESS_SPAN, preview)
@@ -102,21 +104,38 @@ class BundledDictionaryInstaller(
                 Log.i(TAG, "Bundled dictionary import complete. importedCount=$importedCount")
 
                 dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_SIGNATURE, value = signature))
+                dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_VERIFIED, value = signature))
                 // A fresh bundle replaced every bundled row, including earlier in-app updates;
                 // forget the applied update so the feed is layered on top again.
                 dao.deleteMeta(DictionaryUpdater.META_APPLIED_VERSION)
                 dao.upsertMeta(YomitanMetaEntity(key = META_BUNDLED_SOURCE, value = BUNDLED_SOURCE_LABEL))
-                imageRoot?.let { root ->
-                    dao.upsertMeta(YomitanMetaEntity(key = OFFLINE_IMAGE_DIR_META_KEY, value = root))
-                }
                 onProgress(context.getString(R.string.offline_import_phase_ready), 1f)
 
                 BundledDictionaryInstallResult(
                     available = true,
                     dictionaryImported = true,
-                    imagesInstalled = installedImages?.installed == true,
                     importedCount = importedCount
                 )
+            }
+        }
+    }
+
+    /**
+     * Unpacks the bundled pictures. Takes longer than the words, so it runs after them in the background:
+     * search works meanwhile and entries simply have no pictures yet. An interrupted run starts over on
+     * the next launch. Returns whether anything was unpacked.
+     */
+    suspend fun installImagesIfNeeded(): Result<Boolean> {
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                val installed = installBundledImagesIfNeeded(findImageArchiveAssetPaths())
+                val root = installed?.root ?: findImageAssetRoot()
+                val dao = database.yomitanDao()
+                // Set only once the files exist, so entries never point at missing pictures.
+                if (root != null && dao.getMetaValue(OFFLINE_IMAGE_DIR_META_KEY) != root) {
+                    dao.upsertMeta(YomitanMetaEntity(key = OFFLINE_IMAGE_DIR_META_KEY, value = root))
+                }
+                installed?.installed == true
             }
         }
     }
@@ -189,9 +208,7 @@ class BundledDictionaryInstaller(
     }
 
     private suspend fun installBundledImagesIfNeeded(
-        imageArchivePaths: List<String>,
-        force: Boolean,
-        onProgress: suspend (phase: String, progress: Float) -> Unit
+        imageArchivePaths: List<String>
     ): InstalledImageRoot? {
         if (imageArchivePaths.isEmpty()) return null
 
@@ -206,14 +223,13 @@ class BundledDictionaryInstaller(
             "Refusing to install bundled images outside app storage."
         }
 
-        if (!force && existingSignature == signature && targetImageDir.exists() && targetImageDir.list().orEmpty().isNotEmpty()) {
+        if (existingSignature == signature && targetImageDir.exists() && targetImageDir.list().orEmpty().isNotEmpty()) {
             return InstalledImageRoot(
                 root = targetImageDir.absolutePath.replace('\\', '/'),
                 installed = false
             )
         }
 
-        onProgress(context.getString(R.string.offline_import_phase_images), 0.04f)
         val stagingRoot = File(context.filesDir, "offline-image-staging")
         try {
             if (stagingRoot.exists()) {
@@ -301,6 +317,7 @@ class BundledDictionaryInstaller(
 
         private const val MAX_FALLBACK_CHUNK_INDEX = 99
         private const val META_BUNDLED_SIGNATURE = "bundled_dictionary_signature"
+        private const val META_BUNDLED_VERIFIED = "bundled_dictionary_verified"
         private const val META_BUNDLED_IMAGE_SIGNATURE = "bundled_dictionary_image_signature"
         private const val META_BUNDLED_SOURCE = "bundled_dictionary_source"
         private val DATA_ASSET_DIRS = listOf(
@@ -331,8 +348,8 @@ private data class InstalledImageRoot(
     val installed: Boolean
 )
 
-private const val INDEX_PROGRESS_START = 0.08f
-private const val INDEX_PROGRESS_SPAN = 0.9f
+private const val INDEX_PROGRESS_START = 0.01f
+private const val INDEX_PROGRESS_SPAN = 0.98f
 
 private class CountingInputStream(
     input: InputStream,

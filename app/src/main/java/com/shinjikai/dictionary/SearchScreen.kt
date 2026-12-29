@@ -2,8 +2,6 @@ package com.shinjikai.dictionary
 
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.heightIn
 import java.util.Locale
 import java.util.Date
 import java.text.SimpleDateFormat
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +70,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -89,21 +84,14 @@ import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
 import androidx.paging.PagingData
 import androidx.paging.compose.collectAsLazyPagingItems
-import com.shinjikai.dictionary.data.ImportPreviewEntry
 import com.shinjikai.dictionary.data.SearchItem
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.delay
 import com.shinjikai.dictionary.ui.ResultMode
 import com.shinjikai.dictionary.ui.SearchUiState
 import com.shinjikai.dictionary.ui.ShinjikaiViewModel
 import kotlinx.coroutines.flow.Flow
 
-private val SearchCardShape = RoundedCornerShape(28.dp)
+/** Longest part of a search term repeated in the "no results" title. */
+private const val MAX_ECHOED_TERM_LENGTH = 40
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -130,9 +118,11 @@ fun SearchScreenContent(
     val hasActiveSearch = uiState.resultMode != ResultMode.None
     val isRefreshing = hasActiveSearch && refreshState is LoadState.Loading
     val refreshError = (refreshState as? LoadState.Error)?.error?.message?.takeIf { hasActiveSearch }
-    val showLanding = !hasActiveSearch && uiState.term.isBlank() && !isRefreshing && refreshError == null
+    // Also while typing something not searchable yet ("f"), so the page is never empty.
+    val showLanding = !hasActiveSearch
     val showNoResults =
-        hasActiveSearch && uiState.term.isNotBlank() && lazyResults.itemCount == 0 && !isRefreshing && refreshError == null
+        // The zero comes from the finished query, so the message can't flash while results load.
+        hasActiveSearch && searchTotalCount == 0 && lazyResults.itemCount == 0 && !isRefreshing && refreshError == null
     val offlineDictionaryUnavailable = useOfflineMode && (
         uiState.isImportingOfflineData ||
             (uiState.isOfflineDictionaryStateLoaded && !hasOfflineDictionary)
@@ -195,15 +185,13 @@ fun SearchScreenContent(
                 if (uiState.activeCategoryName == null) {
                     SearchTopDock(
                         term = uiState.term,
-                        activeCategoryName = null,
                         searchFocusNonce = searchFocusNonce,
-                        onTermChange = { viewModel.term = it },
+                        onTermChange = viewModel::onSearchTermChange,
                         onRunSearch = {
                             focusManager.clearFocus()
                             viewModel.runSearch()
                         },
                         onClearTerm = { viewModel.runSearchForTerm("") },
-                        onClearCategory = { viewModel.clearCategorySearch() },
                         focusRequester = searchFocusRequester,
                         onFieldReady = { isSearchFieldReady = true },
                         onFocusRequestHandled = viewModel::consumeSearchFocusRequest,
@@ -216,7 +204,8 @@ fun SearchScreenContent(
                     )
                 }
 
-                if (isRefreshing) {
+                // While typing, the previous results stay until the new ones replace them.
+                if (isRefreshing && lazyResults.itemCount == 0) {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
@@ -226,9 +215,11 @@ fun SearchScreenContent(
                     Text(text = message, color = MaterialTheme.colorScheme.error)
                 }
 
-                if (offlineDictionaryUnavailable) {
+                // Once the words are in, a typed search goes first; the closing animation can be skipped.
+                val showImport = offlineDictionaryUnavailable && !(uiState.isImportFinishing && hasActiveSearch)
+                if (showImport) {
                     if (uiState.isImportingOfflineData) {
-                        DictionaryIndexingPreview(
+                        DictionaryImportList(
                             uiState = uiState,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -311,58 +302,62 @@ fun SearchScreenContent(
                                             }
                                         }
                                         if (uiState.offlinePreviewItems.isNotEmpty()) {
-                                            item(key = "landing-picks-header", contentType = "section-header") {
-                                                LandingPicksHeader(onShuffle = viewModel::shuffleLandingPicks)
-                                            }
                                             item(key = "landing-picks", contentType = "landing-picks") {
                                                 LandingPicksCard(
                                                     items = uiState.offlinePreviewItems,
+                                                    onShuffle = viewModel::shuffleLandingPicks,
                                                     onOpen = onOpenDetails
                                                 )
                                             }
                                         }
                                     }
                                 } else if (useOfflineMode) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = appName,
-                                            style = MaterialTheme.typography.headlineMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            textAlign = TextAlign.Center
+                                    if (uiState.isLandingLoaded) {
+                                        ShinjikaiEmptyState(
+                                            title = stringResource(R.string.browse_empty),
+                                            iconRes = R.drawable.ic_nav_browse
                                         )
+                                    } else {
+                                        LandingPlaceholder()
                                     }
                                 }
                             }
                         }
 
                         showNoResults -> {
-                            Column(
+                            LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                contentPadding = PaddingValues(
+                                    top = 4.dp,
+                                    bottom = ShinjikaiUi.BottomBarClearance
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                ShinjikaiEmptyState(
-                                    title = stringResource(R.string.search_no_results),
-                                    iconRes = R.drawable.ic_nav_search,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (!useOfflineMode && uiState.activeCategoryId == null) {
-                                    LandingSuggestions(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        appName = appName,
-                                        suggestions = landingSuggestions,
-                                        title = stringResource(R.string.search_try_other_words),
-                                        onSuggestionClick = { suggestion ->
-                                            viewModel.term = suggestion
-                                            focusManager.clearFocus()
-                                            viewModel.runSearchForTerm(suggestion)
-                                        }
+                                item(key = "no-results") {
+                                    val hasLatinLetters = uiState.term.any { it in 'a'..'z' || it in 'A'..'Z' }
+                                    ShinjikaiEmptyState(
+                                        title = stringResource(
+                                            R.string.search_no_results_for,
+                                            uiState.term.trim().take(MAX_ECHOED_TERM_LENGTH)
+                                        ),
+                                        message = stringResource(
+                                            if (hasLatinLetters) {
+                                                R.string.search_no_results_romaji_tip
+                                            } else {
+                                                R.string.search_no_results_tip
+                                            }
+                                        ),
+                                        iconRes = R.drawable.ic_nav_search
                                     )
+                                }
+                                if (uiState.offlinePreviewItems.isNotEmpty()) {
+                                    item(key = "no-results-picks") {
+                                        LandingPicksCard(
+                                            items = uiState.offlinePreviewItems,
+                                            onShuffle = viewModel::shuffleLandingPicks,
+                                            onOpen = onOpenDetails
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -392,7 +387,10 @@ fun SearchScreenContent(
                                     val item = lazyResults[index] ?: return@items
                                     DictionaryEntryCard(
                                         item = item,
-                                        onClick = { onOpenDetails(item) },
+                                        onClick = {
+                                            viewModel.rememberOpenedSearch()
+                                            onOpenDetails(item)
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth(),
                                         previewMaxLines = if (uiState.activeCategoryId != null) 1 else 2,
@@ -436,150 +434,6 @@ fun SearchScreenContent(
                 }
             }
 
-        }
-    }
-}
-
-private val IndexingFallbackSamples = listOf(
-    ImportPreviewEntry(expression = "海", reading = "うみ", meaning = "بحر"),
-    ImportPreviewEntry(expression = "辞書", reading = "じしょ", meaning = "قاموس"),
-    ImportPreviewEntry(expression = "深い", reading = "ふかい", meaning = "عميق"),
-    ImportPreviewEntry(expression = "学ぶ", reading = "まなぶ", meaning = "يتعلّم"),
-    ImportPreviewEntry(expression = "言葉", reading = "ことば", meaning = "كلمة"),
-    ImportPreviewEntry(expression = "夢", reading = "ゆめ", meaning = "حلم"),
-    ImportPreviewEntry(expression = "山", reading = "やま", meaning = "جبل")
-)
-
-private const val INDEXING_CARD_INTERVAL_MS = 1100L
-
-@Composable
-private fun DictionaryIndexingPreview(
-    uiState: SearchUiState,
-    modifier: Modifier = Modifier
-) {
-    val colors = MaterialTheme.colorScheme
-    val latestPreview by rememberUpdatedState(uiState.offlineImportPreview)
-    var shownEntry by remember { mutableStateOf(IndexingFallbackSamples.first()) }
-
-    LaunchedEffect(Unit) {
-        var fallbackIndex = 0
-        while (true) {
-            delay(INDEXING_CARD_INTERVAL_MS)
-            val real = latestPreview
-            shownEntry = when {
-                real != null -> real
-                else -> {
-                    fallbackIndex = (fallbackIndex + 1) % IndexingFallbackSamples.size
-                    IndexingFallbackSamples[fallbackIndex]
-                }
-            }
-        }
-    }
-
-    val animatedCount by animateIntAsState(
-        targetValue = uiState.offlineIndexedCount,
-        animationSpec = tween(durationMillis = 700),
-        label = "indexedCount"
-    )
-    val animatedProgress by animateFloatAsState(
-        targetValue = uiState.offlineImportProgress,
-        animationSpec = tween(durationMillis = 500),
-        label = "indexProgress"
-    )
-
-    Column(
-        modifier = modifier.padding(bottom = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Surface(
-            modifier = Modifier.size(width = 176.dp, height = 118.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant)
-        ) {
-            AnimatedContent(
-                targetState = shownEntry,
-                transitionSpec = {
-                    (
-                        slideInVertically(animationSpec = tween(320)) { it / 3 } +
-                            fadeIn(animationSpec = tween(320))
-                        ) togetherWith (
-                        slideOutVertically(animationSpec = tween(220)) { -it / 3 } +
-                            fadeOut(animationSpec = tween(180))
-                        )
-                },
-                label = "indexingEntry"
-            ) { entry ->
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    if (entry.reading.isNotBlank()) {
-                        Text(
-                            text = entry.reading,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                    Text(
-                        text = entry.expression,
-                        fontSize = 32.sp,
-                        lineHeight = 40.sp,
-                        color = colors.onSurface,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = entry.meaning,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text(
-            text = String.format(Locale.US, "%,d", animatedCount),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.primary
-        )
-        Text(
-            text = if (uiState.offlineIndexedCount > 0) {
-                stringResource(R.string.offline_dictionary_indexed_caption)
-            } else {
-                uiState.offlineImportPhase ?: stringResource(R.string.offline_dictionary_indexing_title)
-            },
-            modifier = Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        val barModifier = Modifier
-            .width(176.dp)
-            .clip(ShinjikaiUi.PillShape)
-        if (uiState.offlineImportProgress > 0f) {
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = barModifier,
-                trackColor = colors.outlineVariant.copy(alpha = 0.5f),
-                drawStopIndicator = {}
-            )
-        } else {
-            LinearProgressIndicator(
-                modifier = barModifier,
-                trackColor = colors.outlineVariant.copy(alpha = 0.5f)
-            )
         }
     }
 }
@@ -644,19 +498,16 @@ private fun OfflineDictionaryStateCard(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 private fun SearchTopDock(
     term: String,
-    activeCategoryName: String?,
     searchFocusNonce: Int,
     onTermChange: (String) -> Unit,
     onRunSearch: () -> Unit,
     onClearTerm: () -> Unit,
-    onClearCategory: () -> Unit,
     focusRequester: FocusRequester,
     onFieldReady: () -> Unit,
     onFocusRequestHandled: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
-    val isImeVisible = WindowInsets.isImeVisible
 
     LaunchedEffect(searchFocusNonce) {
         if (searchFocusNonce > 0) {
@@ -668,92 +519,74 @@ private fun SearchTopDock(
 
     val colors = MaterialTheme.colorScheme
     val clearLabel = stringResource(R.string.nav_clear)
-    Surface(
-        modifier = modifier.padding(vertical = if (isImeVisible) 2.dp else 0.dp),
-        shape = SearchCardShape,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            activeCategoryName?.let {
-                CategorySearchBanner(
-                    label = it,
-                    onClear = onClearCategory
-                )
-            }
-
-            BasicTextField(
-                value = term,
-                onValueChange = onTermChange,
+    BasicTextField(
+        value = term,
+        onValueChange = onTermChange,
+        modifier = modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .onGloballyPositioned { onFieldReady() },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(
+            color = colors.onSurface,
+            fontSize = 15.sp
+        ),
+        cursorBrush = SolidColor(colors.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
+        decorationBox = { innerTextField ->
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .onGloballyPositioned { onFieldReady() },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = colors.onSurface,
-                    fontSize = 15.sp
-                ),
-                cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
-                decorationBox = { innerTextField ->
-                    Row(
+                    .height(56.dp)
+                    .background(colors.surface, ShinjikaiUi.PillShape)
+                    .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
+                    .padding(start = 18.dp, end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_nav_search),
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (term.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.search_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+                if (term.isNotEmpty()) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .background(colors.background, ShinjikaiUi.PillShape)
-                            .padding(start = 16.dp, end = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceVariant)
+                            .clickable(role = Role.Button, onClick = onClearTerm)
+                            .semantics { contentDescription = clearLabel },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_nav_search),
+                            painter = painterResource(R.drawable.ic_settings_close),
                             contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(22.dp)
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (term.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.search_hint),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            innerTextField()
-                        }
-                        if (term.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceVariant)
-                                    .clickable(role = Role.Button, onClick = onClearTerm)
-                                    .semantics { contentDescription = clearLabel },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_settings_close),
-                                    contentDescription = null,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
                     }
                 }
-            )
+            }
         }
-    }
+    )
 }
 
 @Composable
@@ -819,7 +652,7 @@ private fun SearchResultsHeader(count: Int) {
             label = "searchResultsCount"
         ) { value ->
             Text(
-                text = pluralStringResource(R.plurals.search_results_count, value, value),
+                text = arabicPluralStringResource(R.plurals.search_results_count, value),
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
@@ -875,9 +708,62 @@ private fun LandingSuggestions(
     }
 }
 
+/** Quiet stand-in with the shape of the landing cards, shown for the moment their words take to load. */
+@Composable
+private fun LandingPlaceholder() {
+    val colors = MaterialTheme.colorScheme
+    val bar: @Composable (Float, Int) -> Unit = { widthFraction, height ->
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(widthFraction)
+                .height(height.dp)
+                .background(colors.surfaceContainerHigh, ShinjikaiUi.PillShape)
+        )
+    }
+    Column(
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .clearAndSetSemantics { },
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = ShinjikaiUi.SectionShape,
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                bar(0.25f, 14)
+                bar(0.4f, 38)
+                bar(0.8f, 16)
+                bar(0.3f, 14)
+            }
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = ShinjikaiUi.SectionShape,
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                repeat(3) {
+                    bar(0.35f, 20)
+                    bar(0.7f, 14)
+                }
+            }
+        }
+    }
+}
+
 /** Big landing card: one common word that stays the same for the whole day. */
 @Composable
-private fun WordOfTheDayCard(
+internal fun WordOfTheDayCard(
     item: SearchItem,
     isBookmarked: Boolean,
     onOpen: () -> Unit,
@@ -893,7 +779,7 @@ private fun WordOfTheDayCard(
     Surface(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = ShinjikaiUi.SectionShape,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
@@ -903,21 +789,18 @@ private fun WordOfTheDayCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Label and date stay together on the right; the left corner belongs to the kanji.
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = stringResource(R.string.search_word_of_day),
-                        modifier = Modifier
-                            .background(colors.primaryContainer, ShinjikaiUi.PillShape)
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onPrimaryContainer
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
                     )
                     Text(
                         text = dateLabel,
@@ -925,50 +808,55 @@ private fun WordOfTheDayCard(
                         color = colors.onSurfaceVariant
                     )
                 }
-                Row(
+                HeadwordFuriganaText(
+                    text = headword,
+                    reading = item.kana,
+                    parts = item.writings.firstOrNull()?.parts,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    HeadwordFuriganaText(
-                        text = headword,
-                        reading = item.kana,
-                        parts = item.writings.firstOrNull()?.parts,
-                        modifier = Modifier.weight(1f),
-                        baseStyle = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 34.sp,
-                            lineHeight = 42.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        rubyStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                        rubyColor = colors.primary,
-                        textAlign = TextAlign.End,
-                        autoFit = true
-                    )
-                    CommonnessIndicator(difficulty = item.difficulty)
-                }
+                    // The theme's Arabic font has very tall lines, which leaves a gap around Japanese text.
+                    baseStyle = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = FontFamily.Default,
+                        fontSize = 38.sp,
+                        lineHeight = 46.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    rubyStyle = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = FontFamily.Default,
+                        fontSize = 14.sp
+                    ),
+                    rubyColor = colors.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    autoFit = true
+                )
                 if (item.meaningSummary.isNotBlank()) {
                     Text(
                         text = forceRtlText(formatOfflineSearchPreview(item.meaningSummary)),
                         modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Rtl),
                         color = colors.onSurface.copy(alpha = 0.86f),
-                        maxLines = 3,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LandingPillButton(
-                        text = stringResource(R.string.detail_pronounce),
-                        iconRes = R.drawable.ic_detail_speaker,
-                        primary = true,
-                        onClick = onSpeak
-                    )
-                    LandingPillButton(
-                        text = stringResource(if (isBookmarked) R.string.detail_saved else R.string.detail_save),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CommonnessInline(difficulty = item.difficulty)
+                    Spacer(modifier = Modifier.weight(1f))
+                    ShinjikaiHeaderAction(
                         iconRes = if (isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
-                        primary = false,
+                        contentDescription = stringResource(
+                            if (isBookmarked) R.string.detail_saved else R.string.detail_save
+                        ),
                         onClick = onToggleBookmark
+                    )
+                    ShinjikaiHeaderAction(
+                        iconRes = R.drawable.ic_detail_speaker,
+                        contentDescription = stringResource(R.string.detail_pronounce),
+                        onClick = onSpeak,
+                        emphasized = true
                     )
                 }
             }
@@ -976,78 +864,40 @@ private fun WordOfTheDayCard(
     }
 }
 
-@Composable
-private fun LandingPillButton(
-    text: String,
-    iconRes: Int,
-    primary: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val contentColor = if (primary) colors.onPrimary else colors.onSurface
-    Row(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(ShinjikaiUi.PillShape)
-            .then(
-                if (primary) {
-                    Modifier.background(colors.primary, ShinjikaiUi.PillShape)
-                } else {
-                    Modifier.border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
-                }
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(16.dp)
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = contentColor
-        )
-    }
-}
+/** Height of [LandingPicksHeader]: the 44dp button plus the space above it. */
+internal val LandingPicksHeaderHeight = 50.dp
 
 @Composable
-private fun LandingPicksHeader(onShuffle: () -> Unit) {
+internal fun LandingPicksHeader(onShuffle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shuffleLabel = stringResource(R.string.search_shuffle_words_a11y)
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = WordRowInset, end = 6.dp, top = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SearchSectionLabel(text = stringResource(R.string.search_more_words))
-        Row(
+        Text(
+            text = stringResource(R.string.search_more_words),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurfaceVariant
+        )
+        Box(
             modifier = Modifier
-                .heightIn(min = 36.dp)
-                .clip(ShinjikaiUi.PillShape)
-                .background(colors.surface, ShinjikaiUi.PillShape)
-                .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
-                .clickable(role = Role.Button, onClickLabel = shuffleLabel, onClick = onShuffle)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onShuffle)
+                .semantics { contentDescription = shuffleLabel },
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_browse_shuffle),
                 contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = stringResource(R.string.search_shuffle_words),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primary
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -1056,63 +906,23 @@ private fun LandingPicksHeader(onShuffle: () -> Unit) {
 @Composable
 private fun LandingPicksCard(
     items: List<SearchItem>,
+    onShuffle: () -> Unit,
     onOpen: (SearchItem) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = ShinjikaiUi.SectionShape,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Column(modifier = Modifier.padding(bottom = 4.dp)) {
+            LandingPicksHeader(onShuffle = onShuffle)
             items.forEachIndexed { index, item ->
-                val headword = item.primaryWriting.ifBlank { item.kana }
-                val reading = item.kana.takeIf { it.isNotBlank() && it != headword }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(role = Role.Button) { onOpen(item) }
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.widthIn(min = 72.dp, max = 160.dp)) {
-                        if (reading != null) {
-                            Text(
-                                text = reading,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = headword,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 20.sp,
-                                fontFamily = FontFamily.Default
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = forceRtlText(formatOfflineSearchPreview(item.meaningSummary)),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Rtl),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                DictionaryWordRow(item = item, onClick = { onOpen(item) })
                 if (index < items.lastIndex) {
                     HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 10.dp),
+                        modifier = Modifier.padding(horizontal = WordRowInset),
                         color = colors.outlineVariant
                     )
                 }

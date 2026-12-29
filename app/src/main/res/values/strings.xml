@@ -44,7 +44,9 @@
     <string name="search_hint">اكتب باليابانية أو العربية أو بالروماجي</string>
     <string name="search_clear_history">مسح سجل البحث</string>
     <string name="search_remove_history">حذف هذا البحث</string>
-    <string name="search_no_results">لا توجد نتائج</string>
+    <string name="search_no_results_for">لا نتائج عن «\u2068%1$s\u2069»</string>
+    <string name="search_no_results_tip">تأكد من الكتابة، أو جرّب كلمة أقصر.</string>
+    <string name="search_no_results_romaji_tip">الحروف اللاتينية تُقرأ روماجي، مثل \u2068neko\u2069 لكلمة \u2068猫\u2069. جرّب العربية أيضاً.</string>
     <string name="history_title">سجل البحث</string>
     <string name="history_empty">لا توجد عمليات بحث محفوظة بعد.</string>
     <string name="history_delete_confirm_title">حذف من السجل؟</string>
@@ -86,7 +88,17 @@
     <string name="intro_preview_offline_body">القاموس مضمّن داخل التطبيق</string>
     <string name="intro_preview_entries">مدخل</string>
     <string name="intro_preview_yomitan">أضف قواميس Yomitan</string>
-    <string name="category_subtitle">كلمات من نفس النوع</string>
+    <plurals name="category_word_count">
+        <item quantity="zero">لا كلمات</item>
+        <item quantity="one">كلمة واحدة</item>
+        <item quantity="two">كلمتان</item>
+        <item quantity="few">%1$d كلمات</item>
+        <item quantity="many">%1$d كلمة</item>
+        <item quantity="other">%1$d كلمة</item>
+    </plurals>
+    <string name="category_sort_common">الأكثر شيوعًا</string>
+    <string name="category_sort_kana" translatable="false">あいうえお</string>
+    <string name="category_sort_kana_a11y">ترتيب حسب القراءة</string>
     <string name="category_empty">لا توجد كلمات في هذا التصنيف.</string>
     <string name="category_kanji" translatable="false">分類</string>
     <string name="detail_other_writings">%1$d كتابات أخرى</string>
@@ -97,6 +109,15 @@
     <string name="bookmarks_export_chip">تصدير CSV</string>
     <string name="bookmarks_select_chip">تحديد</string>
     <string name="history_clear_all_chip">مسح الكل</string>
+    <string name="detail_meaning_number">المعنى %1$d</string>
+    <plurals name="detail_meanings_count">
+        <item quantity="zero">لا معانٍ</item>
+        <item quantity="one">معنى واحد</item>
+        <item quantity="two">معنيان</item>
+        <item quantity="few">%1$d معانٍ</item>
+        <item quantity="many">%1$d معنى</item>
+        <item quantity="other">%1$d معنى</item>
+    </plurals>
     <plurals name="detail_examples_count">
         <item quantity="zero">لا أمثلة</item>
         <item quantity="one">مثال واحد</item>
@@ -106,11 +127,7 @@
         <item quantity="other">%1$d مثال</item>
     </plurals>
     <string name="browse_kanji" translatable="false">辞書</string>
-    <string name="browse_random_hint">افتح مدخلاً بالصدفة وتعلّم شيئاً جديداً</string>
-    <string name="browse_jump_title">انتقل حسب القراءة</string>
-    <string name="browse_jump_row_a11y">الانتقال إلى صف %1$s</string>
-    <string name="browse_row_caption" translatable="false">%1$s行</string>
-    <string name="browse_sorted_by_reading">حسب القراءة</string>
+    <string name="browse_jump_row_a11y">الانتقال إلى %1$s</string>
     <string name="history_count">%1$d عملية بحث</string>
     <string name="history_today">اليوم</string>
     <string name="history_yesterday">أمس</string>
@@ -134,7 +151,6 @@
     <string name="settings_toggle_dictionary_a11y">تفعيل %1$s</string>
     <string name="search_word_of_day">كلمة اليوم</string>
     <string name="search_more_words">كلمات قد تهمّك</string>
-    <string name="search_shuffle_words">غيّرها</string>
     <string name="search_shuffle_words_a11y">اعرض كلمات أخرى</string>
     <string name="search_browse_title">تصفّح القاموس</string>
     <string name="search_results_title">النتائج</string>
@@ -167,6 +183,9 @@
     <string name="error_bookmark_not_available_offline">هذه الكلمة غير محفوظة بدون إنترنت. احذفها من المحفوظات ثم أضفها مرة أخرى أثناء الاتصال.</string>
     <string name="error_bookmark_save">تعذّر حفظ الكلمة في المحفوظات.</string>
 
+    <string name="offline_import_title">نجهّز قاموسك</string>
+    <string name="offline_import_once">مرة واحدة فقط</string>
+    <string name="offline_import_word_count">%1$s كلمة</string>
     <string name="offline_import_phase_prepare">جاري تجهيز الاستيراد...</string>
     <string name="offline_import_phase_index">جاري فهرسة القاموس...</string>
     <string name="offline_import_phase_images">جاري تثبيت الصور...</string>
@@ -178,7 +197,6 @@
     <string name="offline_import_invalid_zip">ملف القاموس الذي تم تنزيله غير صالح.</string>
     <string name="offline_dictionary_indexing_title">جاري تجهيز القاموس</string>
     <string name="offline_dictionary_indexing_message">يتم فهرسة البيانات المدمجة داخل التطبيق. بعد اكتمال الفهرسة سيعمل البحث بدون إنترنت.</string>
-    <string name="offline_dictionary_indexed_caption">كلمة جاهزة للبحث بدون إنترنت</string>
     <string name="offline_dictionary_missing_title">القاموس غير جاهز</string>
     <string name="offline_dictionary_missing_message">لم يتم العثور على بيانات مفهرسة بعد. أعد محاولة تجهيز القاموس المدمج.</string>
     <string name="offline_dictionary_retry">إعادة تجهيز القاموس</string>
@@ -191,12 +209,12 @@
     <string name="detail_add_to_anki_opened_share">&#x062A;&#x0645; &#x0641;&#x062A;&#x062D; Anki &#x0644;&#x0625;&#x0636;&#x0627;&#x0641;&#x0629; &#x0627;&#x0644;&#x0628;&#x0637;&#x0627;&#x0642;&#x0629; &#x064A;&#x062F;&#x0648;&#x064A;&#x0627;&#x064B;.</string>
     <string name="detail_add_to_anki_not_installed">AnkiDroid &#x063A;&#x064A;&#x0631; &#x0645;&#x062B;&#x0628;&#x062A; &#x0639;&#x0644;&#x0649; &#x0627;&#x0644;&#x062C;&#x0647;&#x0627;&#x0632;.</string>
     <string name="search_try_japanese_words">&#x062C;&#x0631;&#x0651;&#x0628; &#x0643;&#x0644;&#x0645;&#x0627;&#x062A; &#x064A;&#x0627;&#x0628;&#x0627;&#x0646;&#x064A;&#x0629; &#x0645;&#x062B;&#x0644;</string>
-    <string name="search_try_other_words">&#x062C;&#x0631;&#x0651;&#x0628; &#x0643;&#x0644;&#x0645;&#x0627;&#x062A; &#x0623;&#x062E;&#x0631;&#x0649;</string>
     <string name="browse_title">تصفح القاموس</string>
     <string name="browse_subtitle">كل المداخل المفهرسة في القاموس</string>
     <string name="browse_count">%1$d مدخل</string>
     <string name="browse_empty">لم يتم تجهيز القاموس بعد.</string>
     <string name="browse_random">مدخل عشوائي</string>
+    <string name="browse_random_short">عشوائي</string>
     <string name="shuffle_title">كلمات عشوائية</string>
     <string name="shuffle_next">كلمة أخرى</string>
     <string name="shuffle_undo">الكلمة السابقة</string>
@@ -229,6 +247,10 @@
 
     <!-- In-app dictionary updates -->
     <string name="dictionary_update_title">تحديثات القاموس</string>
+    <string name="dictionary_update_button_check">تحديث</string>
+    <string name="dictionary_update_button_up_to_date">محدّث</string>
+    <string name="dictionary_update_button_done">تم</string>
+    <string name="dictionary_update_button_retry">أعد</string>
     <string name="dictionary_update_check_now">تحقّق من التحديثات</string>
     <string name="dictionary_update_status_never">لم يتم التحقق بعد</string>
     <string name="dictionary_update_status_last_check">آخر تحقّق: %1$s</string>

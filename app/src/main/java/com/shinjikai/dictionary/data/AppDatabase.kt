@@ -11,12 +11,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         BookmarkEntity::class,
         YomitanTermEntity::class,
+        YomitanHeadwordEntity::class,
         YomitanTermFtsEntity::class,
         YomitanMetaEntity::class,
         YomitanTermCategoryEntity::class
     ],
     // Keep this >= the highest version that has ever shipped, otherwise existing installs may crash on downgrade.
-    version = 14,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -259,6 +260,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Superseded by 15 -> 16, which also handles databases that never had the v15 column.
+            }
+        }
+
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureHeadwords(db)
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -282,7 +295,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .build()
                     .also { INSTANCE = it }
@@ -349,9 +364,7 @@ abstract class AppDatabase : RoomDatabase() {
 
             db.execSQL("CREATE INDEX IF NOT EXISTS index_yomitan_terms_expression ON yomitan_terms(expression)")
             db.execSQL("CREATE INDEX IF NOT EXISTS index_yomitan_terms_reading ON yomitan_terms(reading)")
-            db.execSQL(
-                "CREATE INDEX IF NOT EXISTS index_yomitan_terms_browse ON yomitan_terms(reading, expression, id)"
-            )
+            ensureHeadwords(db)
             db.execSQL(
                 "CREATE INDEX IF NOT EXISTS index_yomitan_term_categories_categoryId ON yomitan_term_categories(categoryId)"
             )
@@ -365,6 +378,65 @@ abstract class AppDatabase : RoomDatabase() {
             if (!hasUsableFtsTable || !isFtsSynchronized(db)) {
                 rebuildFtsAtomically(db)
             }
+        }
+
+        /** Creates [YomitanHeadwordEntity]'s table and fills it from the terms. Terms themselves aren't rewritten. */
+        private fun ensureHeadwords(db: SupportSQLiteDatabase) {
+            // Adding a column with a default is instant; the entity still declares it.
+            if ("sortKey" !in getTableColumns(db, "yomitan_terms")) {
+                db.execSQL("ALTER TABLE yomitan_terms ADD COLUMN sortKey TEXT NOT NULL DEFAULT ''")
+            }
+            db.execSQL("DROP INDEX IF EXISTS index_yomitan_terms_browse")
+
+            if (!tableExists(db, "yomitan_headwords")) {
+                val ownsTransaction = !db.inTransaction()
+                if (ownsTransaction) db.beginTransaction()
+                try {
+                    db.execSQL(
+                        """
+                        CREATE TABLE yomitan_headwords (
+                            termId INTEGER NOT NULL PRIMARY KEY,
+                            sortKey TEXT NOT NULL,
+                            expression TEXT NOT NULL,
+                            reading TEXT NOT NULL,
+                            difficulty INTEGER NOT NULL,
+                            source TEXT NOT NULL,
+                            enabled INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.compileStatement(
+                        """
+                        INSERT INTO yomitan_headwords(termId, sortKey, expression, reading, difficulty, source, enabled)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """.trimIndent()
+                    ).use { insert ->
+                        // SQLite can't fold kana, so the sort keys are computed here.
+                        db.query(
+                            "SELECT id, expression, reading, difficulty, source, enabled FROM yomitan_terms"
+                        ).use { cursor ->
+                            while (cursor.moveToNext()) {
+                                val expression = cursor.getString(1)
+                                val reading = cursor.getString(2)
+                                insert.bindLong(1, cursor.getLong(0))
+                                insert.bindString(2, browseSortKey(reading, expression))
+                                insert.bindString(3, expression)
+                                insert.bindString(4, reading)
+                                insert.bindLong(5, cursor.getLong(3))
+                                insert.bindString(6, cursor.getString(4))
+                                insert.bindLong(7, cursor.getLong(5))
+                                insert.executeInsert()
+                            }
+                        }
+                    }
+                    if (ownsTransaction) db.setTransactionSuccessful()
+                } finally {
+                    if (ownsTransaction) db.endTransaction()
+                }
+            }
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_yomitan_headwords_browse ON yomitan_headwords(sortKey, expression, termId)"
+            )
         }
 
         private fun isFtsSynchronized(db: SupportSQLiteDatabase): Boolean {

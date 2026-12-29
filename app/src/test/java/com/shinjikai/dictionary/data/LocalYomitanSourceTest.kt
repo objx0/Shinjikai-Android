@@ -144,9 +144,9 @@ class LocalYomitanSourceTest {
         override suspend fun loadAllTerms(): List<YomitanTermEntity> = emptyList()
 
         override suspend fun browseTermsAfter(
-            lastReading: String?,
-            lastExpression: String?,
-            lastId: Int?,
+            lastSortKey: String,
+            lastExpression: String,
+            lastId: Int,
             limit: Int
         ): List<YomitanTermListRow> = directSearchResults
             .sortedWith(compareBy<YomitanTermListRow>({ it.reading }, { it.expression }, { it.id }))
@@ -175,7 +175,7 @@ class LocalYomitanSourceTest {
 
         override suspend fun countCategoryRefs(): Int = 0
 
-        override suspend fun loadCategoryTermsPaged(categoryId: Int, limit: Int, offset: Int): List<YomitanTermListRow> = emptyList()
+        override suspend fun loadCategoryTermsPaged(categoryId: Int, sortByKana: Boolean, limit: Int, offset: Int): List<YomitanTermListRow> = emptyList()
 
         override suspend fun countCategoryTerms(categoryId: Int): Int = 0
 
@@ -183,9 +183,13 @@ class LocalYomitanSourceTest {
 
         override suspend fun upsertAllFts(items: List<YomitanTermFtsEntity>) = Unit
 
-        override suspend fun clearTerms() = Unit
+        override suspend fun upsertHeadwords(items: List<YomitanHeadwordEntity>) = Unit
 
-        override suspend fun clearTermsFts() = Unit
+        override suspend fun deleteHeadwordsForSource(source: String) = Unit
+
+        override suspend fun deleteHeadwordsByIds(ids: List<Int>) = Unit
+
+        override suspend fun setHeadwordsEnabled(source: String, enabled: Boolean) = Unit
 
         override suspend fun countTerms(): Int = 0
 

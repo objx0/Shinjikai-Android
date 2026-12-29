@@ -26,6 +26,10 @@ data class SearchUiState(
     val resultMode: ResultMode = ResultMode.None,
     val recentSearches: List<RecentSearchEntry> = emptyList(),
     val offlinePreviewItems: List<SearchItem> = emptyList(),
+    /** False until the landing words were read once; the page shows placeholders meanwhile. */
+    val isLandingLoaded: Boolean = false,
+    /** The words are in and the import list is turning into the landing page. */
+    val isImportFinishing: Boolean = false,
     val wordOfTheDay: SearchItem? = null,
     val isWordOfTheDayBookmarked: Boolean = false,
     val isImportingOfflineData: Boolean = false,

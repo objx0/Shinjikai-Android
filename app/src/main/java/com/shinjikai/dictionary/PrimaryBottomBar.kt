@@ -2,21 +2,13 @@ package com.shinjikai.dictionary
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -32,50 +24,64 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import com.shinjikai.dictionary.ui.Screen
+import kotlin.math.roundToInt
 
-private data class PrimaryNavItem(
-    val screen: Screen,
+private class PrimaryNavItem(
     @DrawableRes val iconRes: Int,
     @DrawableRes val selectedIconRes: Int,
-    @StringRes val labelRes: Int,
-    val onClick: () -> Unit
+    @StringRes val labelRes: Int
 )
+
+private fun navItemFor(screen: Screen): PrimaryNavItem = when (screen) {
+    Screen.Browse -> PrimaryNavItem(R.drawable.ic_nav_browse, R.drawable.ic_nav_browse_filled, R.string.nav_browse)
+    Screen.History -> PrimaryNavItem(R.drawable.ic_nav_history, R.drawable.ic_nav_history_filled, R.string.history_title)
+    Screen.Bookmarks -> PrimaryNavItem(R.drawable.ic_nav_bookmarks, R.drawable.ic_nav_bookmarks_filled, R.string.nav_bookmarks)
+    Screen.Settings -> PrimaryNavItem(R.drawable.ic_nav_settings, R.drawable.ic_nav_settings_filled, R.string.nav_settings)
+    else -> PrimaryNavItem(R.drawable.ic_nav_search, R.drawable.ic_nav_search_filled, R.string.nav_search)
+}
+
+private val NavItemHeight = 48.dp
+private val NavIconSize = 24.dp
+private val NavLabelGap = 8.dp
+private val NavPaddingClosed = 12.dp
+private val NavPaddingOpen = 16.dp
+private val NavRowPadding = 8.dp
 
 /**
  * Floating pill navigation (M3 Expressive floating-toolbar style).
- * The active tab expands into an icon + label pill; the rest stay icon-only.
+ * The active tab opens into an icon + label pill; the rest stay icon-only.
  * Drawn as an overlay: screens keep [ShinjikaiUi.BottomBarClearance] as bottom content padding.
+ *
+ * @param selectionOf how open the item at an index is, 0..1. Read during layout and drawing only, so
+ * following a swipe never recomposes the bar.
  */
 @Composable
 fun PrimaryBottomBar(
+    tabs: List<Screen>,
     currentScreen: Screen,
-    onSearchClick: () -> Unit,
-    onBrowseClick: () -> Unit,
-    onHistoryClick: () -> Unit,
-    onBookmarksClick: () -> Unit,
-    onSettingsClick: () -> Unit,
+    selectionOf: (Int) -> Float,
+    onTabClick: (Screen) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val items = listOf(
-        PrimaryNavItem(Screen.Browse, R.drawable.ic_nav_browse, R.drawable.ic_nav_browse_filled, R.string.nav_browse, onBrowseClick),
-        PrimaryNavItem(Screen.History, R.drawable.ic_nav_history, R.drawable.ic_nav_history_filled, R.string.history_title, onHistoryClick),
-        PrimaryNavItem(Screen.Search, R.drawable.ic_nav_search, R.drawable.ic_nav_search_filled, R.string.nav_search, onSearchClick),
-        PrimaryNavItem(Screen.Bookmarks, R.drawable.ic_nav_bookmarks, R.drawable.ic_nav_bookmarks_filled, R.string.nav_bookmarks, onBookmarksClick),
-        PrimaryNavItem(Screen.Settings, R.drawable.ic_nav_settings, R.drawable.ic_nav_settings_filled, R.string.nav_settings, onSettingsClick)
-    )
-    val selectedScreen = items.firstOrNull { it.screen == currentScreen }?.screen ?: Screen.Search
-
+    val colors = MaterialTheme.colorScheme
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -85,31 +91,39 @@ fun PrimaryBottomBar(
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.onSurfaceVariant,
             tonalElevation = 3.dp,
             shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
             modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
                 .height(ShinjikaiUi.BottomBarHeight)
         ) {
-            Row(
-                modifier = Modifier
-                    .selectableGroup()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items.forEach { item ->
-                    val selected = item.screen == selectedScreen
-                    FloatingNavItem(
-                        selected = selected,
-                        iconRes = if (selected) item.selectedIconRes else item.iconRes,
-                        label = stringResource(item.labelRes),
-                        onClick = item.onClick
-                    )
+            BoxWithConstraints(contentAlignment = Alignment.Center) {
+                // What one open label may take once every icon has its place.
+                val closedItem = NavIconSize + NavPaddingClosed * 2
+                val openItemChrome = NavIconSize + NavPaddingOpen * 2 + NavLabelGap
+                val maxLabelWidth = (maxWidth - NavRowPadding * 2 - closedItem * (tabs.size - 1) - openItemChrome)
+                    .coerceAtLeast(0.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup()
+                        .padding(horizontal = NavRowPadding),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEachIndexed { index, screen ->
+                        FloatingNavItem(
+                            item = navItemFor(screen),
+                            selected = screen == currentScreen,
+                            openFraction = { selectionOf(index) },
+                            maxLabelWidth = maxLabelWidth,
+                            onClick = { onTabClick(screen) }
+                        )
+                    }
                 }
             }
         }
@@ -118,55 +132,64 @@ fun PrimaryBottomBar(
 
 @Composable
 private fun FloatingNavItem(
+    item: PrimaryNavItem,
     selected: Boolean,
-    @DrawableRes iconRes: Int,
-    label: String,
+    openFraction: () -> Float,
+    maxLabelWidth: Dp,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) colors.secondaryContainer else Color.Transparent,
-        label = "floatingNavContainer"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-        label = "floatingNavContent"
-    )
+    val pillColor = colors.secondaryContainer
+    val label = stringResource(item.labelRes)
 
-    Row(
+    Layout(
         modifier = Modifier
-            .height(48.dp)
             .clip(CircleShape)
-            .background(containerColor)
+            .drawBehind { drawRect(pillColor, alpha = openFraction()) }
             .selectable(selected = selected, onClick = onClick, role = Role.Tab)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+            .semantics { contentDescription = label },
+        content = {
+            Box(modifier = Modifier.size(NavIconSize)) {
+                Icon(
+                    painter = painterResource(item.iconRes),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 1f - openFraction() }
                 )
-            )
-            .padding(horizontal = if (selected) 16.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = if (selected) null else label,
-            tint = contentColor,
-            modifier = Modifier.size(24.dp)
-        )
-        AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn() + expandHorizontally(),
-            exit = fadeOut() + shrinkHorizontally()
-        ) {
+                Icon(
+                    painter = painterResource(item.selectedIconRes),
+                    contentDescription = null,
+                    tint = colors.onSecondaryContainer,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = openFraction() }
+                )
+            }
             Text(
                 text = label,
-                color = contentColor,
+                color = colors.onSecondaryContainer,
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp)
+                modifier = Modifier
+                    .clearAndSetSemantics { }
+                    // The word shows up once the pill has room for it.
+                    .graphicsLayer { alpha = ((openFraction() - 0.35f) / 0.65f).coerceIn(0f, 1f) }
             )
+        }
+    ) { measurables, _ ->
+        val open = openFraction()
+        val icon = measurables[0].measure(Constraints())
+        val text = measurables[1].measure(Constraints(maxWidth = maxLabelWidth.roundToPx()))
+        val padding = NavPaddingClosed.toPx() + (NavPaddingOpen - NavPaddingClosed).toPx() * open
+        val gap = NavLabelGap.toPx()
+        val width = (padding * 2 + icon.width + (gap + text.width) * open).roundToInt()
+        val height = NavItemHeight.roundToPx()
+        layout(width, height) {
+            icon.placeRelative(padding.roundToInt(), (height - icon.height) / 2)
+            text.placeRelative((padding + icon.width + gap).roundToInt(), (height - text.height) / 2)
         }
     }
 }
