@@ -15,6 +15,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,6 +101,7 @@ fun HistoryScreenContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .verticalScroll(rememberScrollState())
                     .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = ShinjikaiUi.BottomBarClearance),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -124,7 +127,7 @@ fun HistoryScreenContent(
                     }
                     itemsIndexed(
                         items = entries,
-                        key = { _, entry -> entry.term.lowercase(Locale.ROOT) },
+                        key = { _, entry -> "term-${entry.term}" },
                         contentType = { _, _ -> "history-entry" }
                     ) { index, historyEntry ->
                         HistoryRow(

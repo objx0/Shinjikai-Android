@@ -23,7 +23,7 @@
 ## Features
 
 - **Search in any script.** Type Japanese (kanji or kana), Arabic, or romaji. Conjugated verbs and adjectives are reduced to their dictionary form.
-- **80,000+ entries, fully offline.** The whole dictionary ships with the app and is indexed on-device with SQLite FTS, so you don't need a connection.
+- **80,000+ entries, fully offline.** The app ships with a compressed SQLite full-text search index. Searches and word pages work without a connection.
 - **Rich word pages.** Each page shows furigana, JLPT level, a commonness level, categories, Arabic meanings, Japanese definitions, related words, and audio pronunciation.
 - **Browse the dictionary** by category, or shuffle through random entries.
 - **Bookmarks and history.** Save words, revisit past searches, and export your bookmarks to CSV.
@@ -33,7 +33,7 @@
 
 ## Build
 
-Requirements: Android Studio (latest stable) and JDK 17.
+Use Android Studio with Android SDK 36. The Gradle daemon uses JDK 21 and the app targets JVM 17.
 
 ```bash
 git clone https://github.com/objx0/Shinjikai-Android.git
@@ -46,13 +46,23 @@ Firebase (Analytics and Crashlytics) is optional. It is only enabled when `app/g
 
 ## Bundled dictionary
 
-The app ships with the [`1Selxo/Shinjikai`](https://github.com/1Selxo/Shinjikai) dataset. To refresh it:
+To refresh the bundled [`1Selxo/Shinjikai`](https://github.com/1Selxo/Shinjikai) dataset, run the fetch script in PowerShell.
 
 ```powershell
 .\scripts\fetch-bundled-dictionary.ps1
 ```
 
-The script downloads the dataset into `app/src/main/assets/bundled_dictionary/`. It compresses the `data_*.jsonl` files to `.jsonl.xz` and packs the images into git-safe, chunked `tar.xz` archives. On first launch, the app imports the data into Room/FTS and extracts the images to app storage. After that, every lookup runs locally.
+The script downloads the dataset into `app/src/main/assets/bundled_dictionary/`. It compresses the `data_*.jsonl` files to `.jsonl.xz` and packs the images into git-safe, chunked `tar.xz` archives.
+Gradle runs `:dictionary-builder:buildDictionary` when building the APK. It uses the same mapping as the Android importer and generates a gzip-compressed Room database with its FTS index, plus small XZ files for word pages. Repeated word references, example sentences and kanji are stored once. The first build can take several minutes. Gradle reuses the results until the inputs change or the build is cleaned. Keep `dictionary-builder/src/main/resources/schema.sql` in sync with the Room schema and version.
+
+On first launch Room unpacks the search database in the background. Word pages load on demand and picture extraction can continue during searches. Existing installs keep their data when the bundle is unchanged. An update replaces only the bundled entries.
+
+To check a debug APK against all source IDs, the full-text index, word pages and the update manifest, run the following commands from the repository root. The optional verification script requires Python 3 with SQLite FTS4 support.
+
+```bash
+bash gradlew :app:testDebugUnitTest :app:assembleDebug
+python3 scripts/verify-bundled-index.py
+```
 
 ## Project structure
 
@@ -62,6 +72,7 @@ The script downloads the dataset into `app/src/main/assets/bundled_dictionary/`.
 | `…/data/` | Models, Room database, repositories, importers, and search |
 | `…/integration/` | Anki and CSV exporters |
 | `app/src/main/res/` | Strings, icons, and fonts |
+| `dictionary-builder/` | JVM task that builds the offline index and compressed pages |
 | `scripts/` | Bundled-dictionary tooling |
 
 ## Tech stack

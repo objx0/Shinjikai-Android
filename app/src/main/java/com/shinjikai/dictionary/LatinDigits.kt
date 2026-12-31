@@ -27,3 +27,16 @@ internal object LatinDigits {
         return base.createConfigurationContext(config)
     }
 }
+
+// All captions are Arabic even on phones whose system locale has different plural rules.
+@androidx.compose.runtime.Composable
+internal fun arabicPluralStringResource(@androidx.annotation.PluralsRes id: Int, count: Int): String {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = androidx.compose.runtime.remember(context) {
+        val config = Configuration(context.resources.configuration).apply {
+            setLocale(Locale.forLanguageTag("ar-u-nu-latn"))
+        }
+        context.createConfigurationContext(config).resources
+    }
+    return resources.getQuantityString(id, count, count)
+}

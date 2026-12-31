@@ -149,13 +149,12 @@ class LocalYomitanSourceTest {
             lastId: Int,
             limit: Int
         ): List<YomitanTermListRow> = directSearchResults
-            .sortedWith(compareBy<YomitanTermListRow>({ it.reading }, { it.expression }, { it.id }))
+            .sortedWith(compareBy({ browseSortKey(it.reading, it.expression) }, { it.expression }, { it.id }))
             .dropWhile { row ->
-                lastReading != null && (
-                    row.reading < lastReading ||
-                        (row.reading == lastReading && row.expression < lastExpression.orEmpty()) ||
-                        (row.reading == lastReading && row.expression == lastExpression && row.id <= (lastId ?: 0))
-                    )
+                val key = browseSortKey(row.reading, row.expression)
+                key < lastSortKey ||
+                    (key == lastSortKey && row.expression < lastExpression) ||
+                    (key == lastSortKey && row.expression == lastExpression && row.id <= lastId)
             }
             .take(limit)
 
@@ -168,6 +167,12 @@ class LocalYomitanSourceTest {
         override suspend fun deleteTermsFtsForSource(source: String) = Unit
 
         override suspend fun deleteTermsForSource(source: String) = Unit
+
+        override suspend fun existingTermIds(ids: List<Int>): List<Int> = emptyList()
+        override suspend fun existingTermIdsForSource(ids: List<Int>, source: String): List<Int> = emptyList()
+        override suspend fun deleteCategoryRefsForTerms(ids: List<Int>) = Unit
+        override suspend fun deleteTermsFtsByIds(ids: List<Int>) = Unit
+        override suspend fun deleteTermsByIds(ids: List<Int>) = Unit
 
         override suspend fun nextNegativeTermId(): Int = -1
 
@@ -209,7 +214,7 @@ class LocalYomitanSourceTest {
             limit: Int
         ): List<YomitanTermListRow> = emptyList()
 
-        override suspend fun loadRandomTerm(): YomitanTermListRow? = directSearchResults.firstOrNull()
+        override suspend fun loadRandomTerms(excluded: List<Int>, limit: Int): List<YomitanTermListRow> = emptyList()
 
         override suspend fun upsertMeta(meta: YomitanMetaEntity) = Unit
 

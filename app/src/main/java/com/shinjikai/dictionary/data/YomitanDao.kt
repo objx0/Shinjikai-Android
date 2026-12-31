@@ -192,12 +192,13 @@ interface YomitanDao {
         SELECT t.id, t.expression, t.reading, t.glossary, t.difficulty
         FROM yomitan_terms t
         INNER JOIN yomitan_term_categories c ON c.termId = t.id
+        INNER JOIN yomitan_headwords h ON h.termId = t.id
         WHERE c.categoryId = :categoryId
             AND t.enabled = 1
             AND (t.expression <> '' OR t.reading <> '')
         ORDER BY
             CASE WHEN :sortByKana THEN 0 WHEN t.difficulty BETWEEN 1 AND 5 THEN t.difficulty ELSE 0 END DESC,
-            CASE WHEN t.reading <> '' THEN t.reading ELSE t.expression END ASC,
+            h.sortKey ASC,
             t.expression ASC,
             t.id ASC
         LIMIT :limit OFFSET :offset
@@ -241,7 +242,7 @@ interface YomitanDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAllFts(items: List<YomitanTermFtsEntity>)
 
-    @Query("SELECT COUNT(*) FROM yomitan_headwords WHERE expression <> '' OR reading <> ''")
+    @Query("SELECT COUNT(*) FROM yomitan_headwords WHERE enabled = 1 AND (expression <> '' OR reading <> '')")
     suspend fun countTerms(): Int
 
     @Query("SELECT COUNT(*) FROM yomitan_headwords WHERE source = :source")
@@ -295,20 +296,19 @@ interface YomitanDao {
     )
     suspend fun loadRandomFeaturedTerms(minDifficulty: Int, excludeId: Int, limit: Int): List<YomitanTermListRow>
 
+    // Sample the compact table once per refill. Imported dictionaries use negative IDs.
     @Query(
         """
         SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE enabled = 1
-            AND (expression <> '' OR reading <> '')
-            AND id >= (
-                (RANDOM() & 2147483647) %
-                (SELECT COALESCE(MAX(id), 0) + 1 FROM yomitan_terms)
-            )
-        ORDER BY id ASC
-        LIMIT 1
+        WHERE id IN (
+            SELECT termId FROM yomitan_headwords
+            WHERE enabled = 1 AND (expression <> '' OR reading <> '')
+                AND termId NOT IN (:excluded)
+            ORDER BY RANDOM() LIMIT :limit
+        )
         """
     )
-    suspend fun loadRandomTerm(): YomitanTermListRow?
+    suspend fun loadRandomTerms(excluded: List<Int>, limit: Int): List<YomitanTermListRow>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeta(meta: YomitanMetaEntity)

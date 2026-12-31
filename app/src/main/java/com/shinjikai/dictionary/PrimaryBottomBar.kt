@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -107,6 +108,12 @@ fun PrimaryBottomBar(
                 val openItemChrome = NavIconSize + NavPaddingOpen * 2 + NavLabelGap
                 val maxLabelWidth = (maxWidth - NavRowPadding * 2 - closedItem * (tabs.size - 1) - openItemChrome)
                     .coerceAtLeast(0.dp)
+                // On compact screens keep every icon reachable. Don't show a
+                // clipped label or an ellipsis by itself at large font scales.
+                val showLabel = maxLabelWidth >= with(LocalDensity.current) {
+                    (MaterialTheme.typography.labelLarge.fontSize * 3).toDp()
+                }
+                val slotWidth = (maxWidth - NavRowPadding * 2) / tabs.size
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -120,7 +127,8 @@ fun PrimaryBottomBar(
                             item = navItemFor(screen),
                             selected = screen == currentScreen,
                             openFraction = { selectionOf(index) },
-                            maxLabelWidth = maxLabelWidth,
+                            maxLabelWidth = if (showLabel) maxLabelWidth else 0.dp,
+                            closedWidth = minOf(slotWidth, closedItem),
                             onClick = { onTabClick(screen) }
                         )
                     }
@@ -136,6 +144,7 @@ private fun FloatingNavItem(
     selected: Boolean,
     openFraction: () -> Float,
     maxLabelWidth: Dp,
+    closedWidth: Dp,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -183,13 +192,15 @@ private fun FloatingNavItem(
         val open = openFraction()
         val icon = measurables[0].measure(Constraints())
         val text = measurables[1].measure(Constraints(maxWidth = maxLabelWidth.roundToPx()))
-        val padding = NavPaddingClosed.toPx() + (NavPaddingOpen - NavPaddingClosed).toPx() * open
+        val closedPadding = (closedWidth.toPx() - icon.width) / 2
+        val expansion = if (maxLabelWidth > 0.dp) open else 0f
+        val padding = closedPadding + (NavPaddingOpen.toPx() - closedPadding) * expansion
         val gap = NavLabelGap.toPx()
-        val width = (padding * 2 + icon.width + (gap + text.width) * open).roundToInt()
+        val width = (padding * 2 + icon.width + (gap + text.width) * expansion).roundToInt()
         val height = NavItemHeight.roundToPx()
         layout(width, height) {
             icon.placeRelative(padding.roundToInt(), (height - icon.height) / 2)
-            text.placeRelative((padding + icon.width + gap).roundToInt(), (height - text.height) / 2)
+            if (expansion > 0f) text.placeRelative((padding + icon.width + gap).roundToInt(), (height - text.height) / 2)
         }
     }
 }

@@ -20,7 +20,7 @@ class HeadwordFuriganaTextTest {
     }
 
     @Test
-    fun `adjacent kanji writing parts stay grouped as one ruby segment`() {
+    fun `each adjacent kanji keeps its supplied reading`() {
         val segments = buildHeadwordFuriganaSegments(
             text = "幸福",
             reading = "こうふく",
@@ -31,7 +31,10 @@ class HeadwordFuriganaTextTest {
         )
 
         assertEquals(
-            listOf(HeadwordRubySegment(base = "幸福", ruby = "こうふく")),
+            listOf(
+                HeadwordRubySegment(base = "幸", ruby = "こう"),
+                HeadwordRubySegment(base = "福", ruby = "ふく")
+            ),
             segments
         )
     }
@@ -88,6 +91,14 @@ class HeadwordFuriganaTextTest {
         assertEquals(
             listOf(HeadwordRubySegment(base = "かわいい", ruby = null)),
             segments
+        )
+    }
+
+    @Test
+    fun `partial writing parts do not drop the rest of the reading`() {
+        assertEquals(
+            listOf(HeadwordRubySegment(base = "幸福", ruby = "こうふく")),
+            buildHeadwordFuriganaSegments("幸福", "こうふく", listOf(WritingPart('幸'.code, "こう")))
         )
     }
 }

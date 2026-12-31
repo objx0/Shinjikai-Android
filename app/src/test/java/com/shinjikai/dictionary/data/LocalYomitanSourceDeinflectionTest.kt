@@ -152,6 +152,12 @@ class LocalYomitanSourceDeinflectionTest {
 
         override suspend fun deleteTermsForSource(source: String) = Unit
 
+        override suspend fun existingTermIds(ids: List<Int>): List<Int> = emptyList()
+        override suspend fun existingTermIdsForSource(ids: List<Int>, source: String): List<Int> = emptyList()
+        override suspend fun deleteCategoryRefsForTerms(ids: List<Int>) = Unit
+        override suspend fun deleteTermsFtsByIds(ids: List<Int>) = Unit
+        override suspend fun deleteTermsByIds(ids: List<Int>) = Unit
+
         override suspend fun nextNegativeTermId(): Int = -1
 
         override suspend fun setSourceEnabled(source: String, enabled: Boolean) = Unit
@@ -192,7 +198,7 @@ class LocalYomitanSourceDeinflectionTest {
             limit: Int
         ): List<YomitanTermListRow> = emptyList()
 
-        override suspend fun loadRandomTerm(): YomitanTermListRow? = null
+        override suspend fun loadRandomTerms(excluded: List<Int>, limit: Int): List<YomitanTermListRow> = emptyList()
 
         override suspend fun upsertMeta(meta: YomitanMetaEntity) = Unit
 

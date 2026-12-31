@@ -123,7 +123,6 @@ import com.shinjikai.dictionary.data.extractPictureDescription
 import com.shinjikai.dictionary.data.extractPictureReference
 import com.shinjikai.dictionary.data.stableContentKey
 import com.shinjikai.dictionary.ui.DetailUiState
-import com.shinjikai.dictionary.ui.ShinjikaiViewModel
 import java.text.DateFormat
 import java.util.Date
 
@@ -192,7 +191,7 @@ fun DetailScreenBody(
     context: Context,
     clipboardManager: ClipboardManager,
     focusManager: androidx.compose.ui.focus.FocusManager,
-    viewModel: ShinjikaiViewModel,
+    onRetry: () -> Unit,
     onOpenCategorySearch: (Int, String) -> Unit,
     onOpenGlossaryReference: (Int) -> Unit,
     onOpenRelatedWord: (RelatedWordItem) -> Unit,
@@ -227,11 +226,11 @@ fun DetailScreenBody(
                         title = stringResource(R.string.error_details_load),
                         message = error,
                         actionLabel = stringResource(R.string.detail_retry),
-                        onAction = viewModel::retryDetailsLoad
+                        onAction = onRetry
                     )
                 }
             }
-            item { Text(stringResource(R.string.detail_not_selected)) }
+            if (detailState.error == null) item { Text(stringResource(R.string.detail_not_selected)) }
         }
         return
     }
@@ -350,7 +349,7 @@ fun DetailScreenBody(
                     title = stringResource(R.string.error_details_load),
                     message = message,
                     actionLabel = stringResource(R.string.detail_retry),
-                    onAction = viewModel::retryDetailsLoad
+                    onAction = onRetry
                 )
             }
         }
@@ -1199,32 +1198,37 @@ private fun DetailWordHeaderCard(
                         onCategoryClick = onCategoryClick
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DetailActionButton(
-                        text = pronounceLabel,
-                        iconRes = R.drawable.ic_detail_speaker,
-                        onClick = onSpeakKana,
-                        primary = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    DetailActionButton(
-                        text = stringResource(if (actions.isBookmarked) R.string.detail_saved else R.string.detail_save),
-                        iconRes = if (actions.isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
-                        onClick = actions.onToggleBookmark,
-                        active = actions.isBookmarked,
-                        modifier = Modifier.weight(1f)
-                    )
-                    DetailActionButton(
-                        text = stringResource(if (actions.isAddedToAnki) R.string.detail_anki_added else R.string.detail_anki_short),
-                        iconRes = R.drawable.ic_anki,
-                        onClick = actions.onAddToAnki,
-                        active = actions.isAddedToAnki,
-                        enabled = !actions.isAddingToAnki,
-                        modifier = Modifier.weight(1f)
-                    )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val requiredWidth = 148.dp + with(androidx.compose.ui.platform.LocalDensity.current) { 132.sp.toDp() }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        maxItemsInEachRow = if (maxWidth < requiredWidth) 1 else 3,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DetailActionButton(
+                            text = pronounceLabel,
+                            iconRes = R.drawable.ic_detail_speaker,
+                            onClick = onSpeakKana,
+                            primary = true,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                        DetailActionButton(
+                            text = stringResource(if (actions.isBookmarked) R.string.detail_saved else R.string.detail_save),
+                            iconRes = if (actions.isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
+                            onClick = actions.onToggleBookmark,
+                            active = actions.isBookmarked,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DetailActionButton(
+                            text = stringResource(if (actions.isAddedToAnki) R.string.detail_anki_added else R.string.detail_anki_short),
+                            iconRes = R.drawable.ic_anki,
+                            onClick = actions.onAddToAnki,
+                            active = actions.isAddedToAnki,
+                            enabled = !actions.isAddingToAnki,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -2386,11 +2390,15 @@ private fun ZoomableImageDialog(
                             .pointerInput(imageUrl) {
                                 detectTransformGestures { centroid, pan, zoom, _ ->
                                     val newScale = (scale * zoom).coerceIn(1f, 4f)
-                                    if (newScale == 1f) {
-                                        offset = Offset.Zero
-                                    } else {
-                                        offset += pan
-                                    }
+                                    // Keep the gesture focal point anchored and the viewport covered.
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val focal = centroid - center
+                                    val moved = focal + (offset - focal) * (newScale / scale) + pan
+                                    val bounds = center * (newScale - 1f)
+                                    offset = Offset(
+                                        moved.x.coerceIn(-bounds.x, bounds.x),
+                                        moved.y.coerceIn(-bounds.y, bounds.y)
+                                    )
                                     scale = newScale
                                 }
                             }

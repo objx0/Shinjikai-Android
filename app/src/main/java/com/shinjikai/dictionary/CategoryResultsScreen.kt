@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -161,6 +160,7 @@ private fun CategoryRetry(message: String?, onRetry: () -> Unit) {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun CategoryHeaderCard(
     categoryName: String,
     totalCount: Int?,
@@ -218,11 +218,12 @@ private fun CategoryHeaderCard(
                     color = colors.primary.copy(alpha = 0.3f)
                 )
             }
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .padding(start = 10.dp)
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 CategorySortChip(
                     text = stringResource(R.string.category_sort_common),
@@ -327,18 +328,12 @@ private fun CategoryWordRow(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val headword = remember(item.primaryWriting, item.kana) {
-        item.primaryWriting.ifBlank { item.kana }.trim()
-    }
-    val reading = remember(item.kana, headword) {
-        item.kana.trim().takeIf { it.isNotBlank() && it != headword }
-    }
-    val preview = remember(item.meaningSummary) { formatOfflineSearchPreview(item.meaningSummary) }
-    val level = item.difficulty.takeIf { it in 1..5 }
     val topRadius = if (isFirst) CategoryCardRadius else 0.dp
     val bottomRadius = if (isLast) CategoryCardRadius else 0.dp
 
-    Column(
+    DictionaryWordRow(
+        item = item,
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .cardSlice(
@@ -349,8 +344,31 @@ private fun CategoryWordRow(
                 divider = colors.outlineVariant.copy(alpha = 0.6f)
             )
             .clip(RoundedCornerShape(topRadius, topRadius, bottomRadius, bottomRadius))
+    )
+}
+
+internal val WordRowInset = 18.dp
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun DictionaryWordRow(
+    item: SearchItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val headword = remember(item.primaryWriting, item.kana) {
+        item.primaryWriting.ifBlank { item.kana }.trim()
+    }
+    val reading = remember(item.kana, headword) {
+        item.kana.trim().takeIf { it.isNotBlank() && it != headword }
+    }
+    val preview = remember(item.meaningSummary) { formatOfflineSearchPreview(item.meaningSummary) }
+    val level = item.difficulty.takeIf { it in 1..5 }
+    Column(
+        modifier = modifier.fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 11.dp),
+            .padding(horizontal = WordRowInset, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
@@ -366,7 +384,7 @@ private fun CategoryWordRow(
                 Text(
                     text = headword,
                     modifier = Modifier.align(Alignment.CenterVertically),
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Default, fontSize = 20.sp, lineHeight = 26.sp, textDirection = TextDirection.ContentOrLtr),
                     fontWeight = FontWeight.Bold,
                     color = colors.onSurface
                 )
@@ -374,13 +392,13 @@ private fun CategoryWordRow(
                     Text(
                         text = reading,
                         modifier = Modifier.align(Alignment.CenterVertically),
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default, lineHeight = 20.sp, textDirection = TextDirection.ContentOrLtr),
                         color = colors.onSurfaceVariant
                     )
                 }
             }
             if (level != null) {
-                CategoryCommonnessDots(level = level)
+                CommonnessDots(difficulty = level)
             }
         }
         if (preview.isNotBlank()) {
@@ -399,33 +417,4 @@ private fun CategoryWordRow(
             )
         }
     }
-}
-
-@Composable
-private fun CategoryCommonnessDots(level: Int) {
-    val colors = MaterialTheme.colorScheme
-    val description = stringResource(R.string.commonness_a11y, stringResource(categoryLevelRes(level)), level, 5)
-    Row(
-        modifier = Modifier.clearAndSetSemantics { contentDescription = description },
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        repeat(5) { index ->
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .background(
-                        if (index < level) colors.primary else colors.outlineVariant,
-                        CircleShape
-                    )
-            )
-        }
-    }
-}
-
-private fun categoryLevelRes(level: Int): Int = when (level) {
-    5 -> R.string.commonness_level_5
-    4 -> R.string.commonness_level_4
-    3 -> R.string.commonness_level_3
-    2 -> R.string.commonness_level_2
-    else -> R.string.commonness_level_1
 }

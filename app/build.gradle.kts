@@ -63,7 +63,8 @@ android {
     }
 
     androidResources {
-        noCompress += setOf("xz", "gz")
+        // AGP expands *.gz during asset merging. Keep the index as *.gzip for a byte-for-byte copy.
+        noCompress += setOf("xz", "gz", "gzip")
     }
 }
 
@@ -117,4 +118,17 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+}
+
+// Only the compressed index, detail groups and original image archives go into the APK.
+// Use one task across build variants and keep the source JSONL for the update tooling.
+val dictionaryAssets = tasks.register<Sync>("prepareDictionaryAssets") {
+    dependsOn(":dictionary-builder:buildDictionary")
+    from("src/main/assets") { exclude("bundled_dictionary/shinjikai_data/**") }
+    from(project(":dictionary-builder").layout.buildDirectory.dir("generated/assets"))
+    into(layout.buildDirectory.dir("generated/dictionaryAssets"))
+}
+android.sourceSets.getByName("main").assets.setSrcDirs(listOf(layout.buildDirectory.dir("generated/dictionaryAssets")))
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(dictionaryAssets)
 }

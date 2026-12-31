@@ -46,7 +46,8 @@ private suspend inline fun <T> runIoCatching(crossinline block: suspend () -> T)
 
 class LocalYomitanSource(
     private val yomitanDao: YomitanDao,
-    private val gson: Gson = Gson()
+    private val gson: Gson = Gson(),
+    private val readBundledDetails: ((Int) -> WordDetailsResponse)? = null
 ) : DictionarySource {
     private val detailCache = object : LinkedHashMap<DetailCacheKey, WordDetailsResponse>(DETAIL_CACHE_SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DetailCacheKey, WordDetailsResponse>?): Boolean {
@@ -147,13 +148,12 @@ class LocalYomitanSource(
             )
             getCachedDetails(cacheKey)?.let { return@runIoCatching it }
 
-            val response = row.detailsJson
-                ?.takeIf { it.isNotBlank() }
-                ?.let { serialized ->
-                    gson.fromJson(serialized, WordDetailsResponse::class.java)
-                        .withResolvedOfflineImages(imageRoot)
-                        .withResolvedSentenceWordLinks()
-                }
+            val details = when {
+                !row.detailsJson.isNullOrBlank() -> gson.fromJson(row.detailsJson, WordDetailsResponse::class.java)
+                row.source == BUNDLE_SOURCE -> readBundledDetails?.invoke(id)
+                else -> null
+            }
+            val response = details?.withResolvedOfflineImages(imageRoot)?.withResolvedSentenceWordLinks()
                 ?: WordDetailsResponse(
                     word = WordDetailsWord(
                         id = row.id,

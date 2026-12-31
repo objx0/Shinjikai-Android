@@ -21,7 +21,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -94,17 +93,13 @@ internal fun RubyTextLayout(
                         text = segment.ruby.orEmpty(),
                         modifier = segmentModifier,
                         style = compactRubyStyle,
-                        color = rubyColor(segment),
-                        maxLines = 1,
-                        overflow = TextOverflow.Visible
+                        color = rubyColor(segment)
                     )
                     Text(
                         text = segment.base,
                         modifier = segmentModifier,
                         style = compactBaseStyle,
-                        color = baseColor(segment),
-                        maxLines = 1,
-                        overflow = TextOverflow.Visible
+                        color = baseColor(segment)
                     )
                 }
             }
@@ -160,7 +155,13 @@ internal fun RubyTextLayout(
                     while (index < measured.size && measured[index].wrapGroupId == groupId) {
                         index += 1
                     }
-                    runs += MeasuredRubyTextRun(measured.subList(start, index))
+                    val group = MeasuredRubyTextRun(measured.subList(start, index))
+                    // Keep linked words together unless the whole word is wider than the viewport.
+                    if (group.width <= availableWidth) {
+                        runs += group
+                    } else {
+                        group.items.forEach { runs += MeasuredRubyTextRun(listOf(it)) }
+                    }
                 }
             }
 
@@ -199,7 +200,7 @@ internal fun RubyTextLayout(
                 val rubyLaneHeight = rowItems.maxOfOrNull { if (it.hasRuby) it.ruby.height else 0 } ?: 0
                 val baseLaneHeight = rowItems.maxOfOrNull { it.base.height } ?: 0
                 // Keep a real, shared gap between the kana lane and the kanji lane.
-                val rubyBlockHeight = rubyLaneHeight + rubyBaseGapPx
+                val rubyBlockHeight = if (rubyLaneHeight == 0) 0 else (rubyLaneHeight + rubyBaseGapPx).coerceAtLeast(0)
                 row.forEach { run ->
                     run.items.forEach { item ->
                         placed += PlacedRubyItem(

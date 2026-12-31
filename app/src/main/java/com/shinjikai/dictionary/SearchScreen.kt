@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.shinjikai.dictionary
 
 import androidx.compose.ui.text.style.TextDirection
@@ -53,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -68,6 +69,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -112,7 +117,6 @@ fun SearchScreenContent(
     val searchTotalCount by viewModel.searchTotalCount.collectAsState()
     val resultsListState = rememberLazyListState()
     val searchFocusRequester = remember { FocusRequester() }
-    var isSearchFieldReady by remember { mutableStateOf(false) }
 
     val refreshState = lazyResults.loadState.refresh
     val hasActiveSearch = uiState.resultMode != ResultMode.None
@@ -145,14 +149,8 @@ fun SearchScreenContent(
         ).shuffled().take(7)
     }
 
-    LaunchedEffect(searchFocusNonce, isSearchFieldReady) {
-        if (searchFocusNonce > 0 && isSearchFieldReady) {
-            searchFocusRequester.requestFocus()
-        }
-    }
-
     // Back to top only for a new search, not when the page is swiped back into view.
-    val resultsKey = "${uiState.term}|${uiState.resultMode}|${uiState.activeCategoryId}|$useOfflineMode"
+    val resultsKey = "${uiState.resultQuery}|${uiState.resultMode}|${uiState.activeCategoryId}|$useOfflineMode"
     var shownResultsKey by rememberSaveable { mutableStateOf(resultsKey) }
     LaunchedEffect(resultsKey) {
         if (shownResultsKey != resultsKey) {
@@ -173,14 +171,16 @@ fun SearchScreenContent(
                     .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SearchBrandHeader(
-                    title = appName,
-                    subtitle = if (hasOfflineDictionary) {
-                        stringResource(R.string.browse_count, uiState.offlineTermCount)
-                    } else {
-                        stringResource(R.string.browse_subtitle)
-                    }
-                )
+                if (!WindowInsets.isImeVisible) {
+                    SearchBrandHeader(
+                        title = appName,
+                        subtitle = if (hasOfflineDictionary) {
+                            stringResource(R.string.browse_count, uiState.offlineTermCount)
+                        } else {
+                            stringResource(R.string.browse_subtitle)
+                        }
+                    )
+                }
 
                 if (uiState.activeCategoryName == null) {
                     SearchTopDock(
@@ -193,7 +193,6 @@ fun SearchScreenContent(
                         },
                         onClearTerm = { viewModel.runSearchForTerm("") },
                         focusRequester = searchFocusRequester,
-                        onFieldReady = { isSearchFieldReady = true },
                         onFocusRequestHandled = viewModel::consumeSearchFocusRequest,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -211,30 +210,22 @@ fun SearchScreenContent(
                     }
                 }
 
-                refreshError?.let { message ->
-                    Text(text = message, color = MaterialTheme.colorScheme.error)
+                if (hasActiveSearch && refreshState is LoadState.Error) {
+                    TextButton(onClick = lazyResults::retry) {
+                        Text(stringResource(R.string.detail_retry), color = MaterialTheme.colorScheme.error)
+                    }
                 }
 
-                // Once the words are in, a typed search goes first; the closing animation can be skipped.
-                val showImport = offlineDictionaryUnavailable && !(uiState.isImportFinishing && hasActiveSearch)
-                if (showImport) {
-                    if (uiState.isImportingOfflineData) {
-                        DictionaryImportList(
-                            uiState = uiState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        )
-                    } else {
-                        OfflineDictionaryStateCard(
-                            uiState = uiState,
-                            onRetry = onRetryBundledImport,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp)
-                        )
-                        Box(modifier = Modifier.weight(1f))
-                    }
+                if (offlineDictionaryUnavailable) {
+                    OfflineDictionaryStateCard(
+                        uiState = uiState,
+                        onRetry = onRetryBundledImport,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 8.dp, bottom = ShinjikaiUi.BottomBarClearance)
+                    )
                 } else {
                     AnimatedContent(
                     targetState = useOfflineMode,
@@ -334,11 +325,11 @@ fun SearchScreenContent(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 item(key = "no-results") {
-                                    val hasLatinLetters = uiState.term.any { it in 'a'..'z' || it in 'A'..'Z' }
+                                    val hasLatinLetters = uiState.resultQuery.any { it in 'a'..'z' || it in 'A'..'Z' }
                                     ShinjikaiEmptyState(
                                         title = stringResource(
                                             R.string.search_no_results_for,
-                                            uiState.term.trim().take(MAX_ECHOED_TERM_LENGTH)
+                                            uiState.resultQuery.take(MAX_ECHOED_TERM_LENGTH)
                                         ),
                                         message = stringResource(
                                             if (hasLatinLetters) {
@@ -381,7 +372,7 @@ fun SearchScreenContent(
                                 }
                                 items(
                                     count = lazyResults.itemCount,
-                                    key = { index -> lazyResults[index]?.id ?: "result-$index" },
+                                    key = { index -> lazyResults.peek(index)?.id ?: "result-$index" },
                                     contentType = { "dictionary-entry" }
                                 ) { index ->
                                     val item = lazyResults[index] ?: return@items
@@ -503,7 +494,6 @@ private fun SearchTopDock(
     onRunSearch: () -> Unit,
     onClearTerm: () -> Unit,
     focusRequester: FocusRequester,
-    onFieldReady: () -> Unit,
     onFocusRequestHandled: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -524,8 +514,7 @@ private fun SearchTopDock(
         onValueChange = onTermChange,
         modifier = modifier
             .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .onGloballyPositioned { onFieldReady() },
+            .focusRequester(focusRequester),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(
             color = colors.onSurface,
@@ -538,7 +527,7 @@ private fun SearchTopDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .background(colors.surface, ShinjikaiUi.PillShape)
                     .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
                     .padding(start = 18.dp, end = 8.dp),
@@ -601,7 +590,7 @@ private fun SearchBrandHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 modifier = Modifier.semantics { heading() },
@@ -726,6 +715,7 @@ private fun LandingPlaceholder() {
             .clearAndSetSemantics { },
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = ShinjikaiUi.SectionShape,
@@ -843,8 +833,9 @@ internal fun WordOfTheDayCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CommonnessInline(difficulty = item.difficulty)
-                    Spacer(modifier = Modifier.weight(1f))
+                    Box(Modifier.weight(1f)) {
+                        CommonnessInline(difficulty = item.difficulty)
+                    }
                     ShinjikaiHeaderAction(
                         iconRes = if (isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
                         contentDescription = stringResource(

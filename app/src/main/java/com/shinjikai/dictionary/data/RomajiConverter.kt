@@ -26,7 +26,7 @@ internal object RomajiConverter {
                 }
                 ch == 'n' && index + 1 < normalized.length && normalized[index + 1] == 'n' -> {
                     output.append('ん')
-                    index += 2
+                    index += if (index + 2 < normalized.length && normalized[index + 2] in "aeiouy") 1 else 2
                 }
                 ch == 'n' && (index + 1 == normalized.length || normalized[index + 1] !in VOWELS && normalized[index + 1] != 'y') -> {
                     output.append('ん')

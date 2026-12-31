@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -36,6 +37,7 @@ fun DictionaryEntryCard(
     previewMaxLines: Int = 2,
     previewText: String? = null,
     highlighted: Boolean = false,
+    selected: Boolean = false,
     footer: (@Composable () -> Unit)? = null
 ) {
     val headword = remember(item.primaryWriting, item.kana) {
@@ -51,8 +53,8 @@ fun DictionaryEntryCard(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = EntryCardShape,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant)
+        color = if (selected) colors.secondaryContainer else colors.surface,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant)
     ) {
         Column(
             modifier = Modifier
@@ -79,12 +81,14 @@ fun DictionaryEntryCard(
                             parts = item.writings.firstOrNull()?.parts,
                             modifier = Modifier.fillMaxWidth(),
                             baseStyle = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = FontFamily.Default,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = if (highlighted) 40.sp else 30.sp,
                                 lineHeight = if (highlighted) 52.sp else 39.sp
                             ),
-                            rubyStyle = MaterialTheme.typography.labelMedium.copy(color = colors.onSurfaceVariant),
-                            textAlign = TextAlign.End
+                            rubyStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Default, color = colors.onSurfaceVariant),
+                            textAlign = TextAlign.End,
+                            autoFit = true
                         )
                     }
                 }

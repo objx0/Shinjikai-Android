@@ -88,7 +88,7 @@ class BookmarkRepository(
         bookmarkDao.deleteByIds(ids)
     }
 
-    private fun BookmarkEntity.toSearchItem(): SearchItem {
+    private fun BookmarkSummary.toSearchItem(): SearchItem {
         return SearchItem(
             id = id,
             kana = kana,
@@ -97,7 +97,7 @@ class BookmarkRepository(
         )
     }
 
-    private fun BookmarkEntity.toBookmarkItem(): BookmarkItem {
+    private fun BookmarkSummary.toBookmarkItem(): BookmarkItem {
         return BookmarkItem(
             item = toSearchItem(),
             createdAt = createdAt

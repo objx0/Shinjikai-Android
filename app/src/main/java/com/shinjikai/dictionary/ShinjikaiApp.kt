@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,8 +23,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -51,7 +48,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -158,6 +155,7 @@ fun ShinjikaiApp(
         val incoming = externalSearchTerm?.trim().orEmpty()
         if (incoming.isNotBlank()) {
             navController.popBackStack(HomeRoutePattern, inclusive = false)
+            viewModel.updateBookmarkEditMode(false)
             viewModel.runSearchForTerm(incoming)
             requestedTab = Screen.Search
             onExternalSearchTermConsumed()
@@ -189,7 +187,7 @@ fun ShinjikaiApp(
                         startDestination = AppRoute.Search.route,
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding()
+                            .safeDrawingPadding()
                     ) {
                         composable(
                             route = HomeRoutePattern,
@@ -372,20 +370,27 @@ fun ShinjikaiApp(
                             )
                         }
                         composable(
-                            AppRoute.Category.route,
+                            route = "category/{id}?name={name}",
+                            arguments = listOf(
+                                navArgument("id") { type = NavType.IntType },
+                                navArgument("name") { type = NavType.StringType }
+                            ),
                             enterTransition = { detailEnterTransition() },
                             exitTransition = { detailExitTransition() },
                             popEnterTransition = { detailPopEnterTransition() },
                             popExitTransition = { detailPopExitTransition() }
-                        ) {
-                            val categorySort by viewModel.categorySort.collectAsStateWithLifecycle()
-                            val categoryTotalCount by viewModel.categoryTotalCount.collectAsStateWithLifecycle()
+                        ) { entry ->
+                            val page = viewModel<ShinjikaiViewModel.CategoryPage> {
+                                viewModel.CategoryPage(requireNotNull(entry.arguments).getInt("id"))
+                            }
+                            val categorySort by page.sort.collectAsStateWithLifecycle()
+                            val categoryTotalCount by page.total.collectAsStateWithLifecycle()
                             CategoryResultsScreen(
-                                categoryName = viewModel.categoryScreenName.orEmpty(),
+                                categoryName = entry.arguments?.getString("name").orEmpty(),
                                 totalCount = categoryTotalCount,
                                 sort = categorySort,
-                                onSortChange = viewModel::setCategorySort,
-                                results = viewModel.categoryResults,
+                                onSortChange = page::setSort,
+                                results = page.results,
                                 onOpenDetails = {
                                     focusManager.clearFocus()
                                     viewModel.prefetchDetails(it.id)
@@ -435,15 +440,11 @@ fun ShinjikaiApp(
                             val source = entry.arguments?.getString(AppRoute.DETAIL_SOURCE_ARG)
                                 ?.let { value -> DetailSource.entries.firstOrNull { it.value == value } }
                                 ?: DetailSource.Online
-                            LaunchedEffect(wordId, source) {
-                                if (wordId != 0) {
-                                    when (source) {
-                                        DetailSource.Bookmark -> viewModel.openBookmarkedDetailsById(wordId)
-                                        DetailSource.Online -> viewModel.openDetailsById(wordId)
-                                    }
-                                }
+                            val page = viewModel<ShinjikaiViewModel.WordPage> {
+                                viewModel.WordPage(wordId, source)
                             }
                             DetailScreenContent(
+                                page = page,
                                 useOfflineMode = settings.useOfflineMode,
                                 selectedAnkiDeckName = settings.selectedAnkiDeckName,
                                 loadJapaneseTextToSpeech = japaneseTextToSpeech::await,
@@ -465,8 +466,7 @@ fun ShinjikaiApp(
                                 viewModel = viewModel,
                                 onGoBack = { navController.popBackStack() },
                                 onOpenCategorySearch = { categoryId, categoryName ->
-                                    viewModel.openCategory(categoryId, categoryName)
-                                    navController.navigate(AppRoute.Category.route)
+                                    navController.navigate("category/$categoryId?name=${Uri.encode(categoryName)}")
                                 },
                                 onOpenGlossaryReference = { referenceId ->
                                     viewModel.prefetchDetails(referenceId)
@@ -545,7 +545,7 @@ private fun IntroductionScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars)
+                .safeDrawingPadding()
                 .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
@@ -1079,6 +1079,7 @@ private fun IntroPill(
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun DetailScreenContent(
+    page: ShinjikaiViewModel.WordPage,
     useOfflineMode: Boolean,
     selectedAnkiDeckName: String,
     loadJapaneseTextToSpeech: suspend () -> TextToSpeech?,
@@ -1092,7 +1093,7 @@ private fun DetailScreenContent(
     onOpenRelatedWord: (com.shinjikai.dictionary.data.RelatedWordItem) -> Unit
 ) {
     val context = LocalContext.current
-    val detailState = viewModel.detailUiState
+    val detailState = page.state
     val item = detailState.selectedItem
     val addToAnkiLabel = stringResource(R.string.detail_add_to_anki)
     val addToAnkiSuccessMessage = stringResource(R.string.detail_add_to_anki_success)
@@ -1174,7 +1175,7 @@ private fun DetailScreenContent(
 
     val detailActions = DetailActions(
         isBookmarked = detailState.isBookmarked,
-        onToggleBookmark = { item?.let(viewModel::toggleBookmark) },
+        onToggleBookmark = { item?.let { viewModel.toggleBookmark(it, detailState.details) } },
         isAddedToAnki = item?.id != null && item.id == ankiAddedItemId,
         isAddingToAnki = isAddingToAnki,
         onAddToAnki = {
@@ -1204,7 +1205,6 @@ private fun DetailScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 16.dp),
             useOfflineMode = useOfflineMode,
             detailState = detailState,
@@ -1212,7 +1212,7 @@ private fun DetailScreenContent(
             context = context,
             clipboardManager = clipboardManager,
             focusManager = focusManager,
-            viewModel = viewModel,
+            onRetry = page::load,
             onOpenCategorySearch = onOpenCategorySearch,
             onOpenGlossaryReference = onOpenGlossaryReference,
             onOpenRelatedWord = onOpenRelatedWord,
