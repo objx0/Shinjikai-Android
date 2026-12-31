@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableIntStateOf
@@ -20,12 +19,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -51,7 +51,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -158,6 +158,7 @@ fun ShinjikaiApp(
         val incoming = externalSearchTerm?.trim().orEmpty()
         if (incoming.isNotBlank()) {
             navController.popBackStack(HomeRoutePattern, inclusive = false)
+            viewModel.updateBookmarkEditMode(false)
             viewModel.runSearchForTerm(incoming)
             requestedTab = Screen.Search
             onExternalSearchTermConsumed()
@@ -183,13 +184,15 @@ fun ShinjikaiApp(
     ShinjikaiTheme(settings = settings, supportsDynamicColor = supportsDynamicColor) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(color = MaterialTheme.colorScheme.background) {
-                Box(modifier = Modifier.fillMaxSize().shinjikaiPageBackground()) {
+                Box(modifier = Modifier.fillMaxSize().shinjikaiPageBackground().semantics {
+                    testTagsAsResourceId = true
+                }) {
                     NavHost(
                         navController = navController,
                         startDestination = AppRoute.Search.route,
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding()
+                            .safeDrawingPadding()
                     ) {
                         composable(
                             route = HomeRoutePattern,
@@ -372,20 +375,27 @@ fun ShinjikaiApp(
                             )
                         }
                         composable(
-                            AppRoute.Category.route,
+                            route = "category/{id}?name={name}",
+                            arguments = listOf(
+                                navArgument("id") { type = NavType.IntType },
+                                navArgument("name") { type = NavType.StringType }
+                            ),
                             enterTransition = { detailEnterTransition() },
                             exitTransition = { detailExitTransition() },
                             popEnterTransition = { detailPopEnterTransition() },
                             popExitTransition = { detailPopExitTransition() }
-                        ) {
-                            val categorySort by viewModel.categorySort.collectAsStateWithLifecycle()
-                            val categoryTotalCount by viewModel.categoryTotalCount.collectAsStateWithLifecycle()
+                        ) { entry ->
+                            val page = viewModel<ShinjikaiViewModel.CategoryPage> {
+                                viewModel.CategoryPage(requireNotNull(entry.arguments).getInt("id"))
+                            }
+                            val categorySort by page.sort.collectAsStateWithLifecycle()
+                            val categoryTotalCount by page.total.collectAsStateWithLifecycle()
                             CategoryResultsScreen(
-                                categoryName = viewModel.categoryScreenName.orEmpty(),
+                                categoryName = entry.arguments?.getString("name").orEmpty(),
                                 totalCount = categoryTotalCount,
                                 sort = categorySort,
-                                onSortChange = viewModel::setCategorySort,
-                                results = viewModel.categoryResults,
+                                onSortChange = page::setSort,
+                                results = page.results,
                                 onOpenDetails = {
                                     focusManager.clearFocus()
                                     viewModel.prefetchDetails(it.id)
@@ -435,15 +445,11 @@ fun ShinjikaiApp(
                             val source = entry.arguments?.getString(AppRoute.DETAIL_SOURCE_ARG)
                                 ?.let { value -> DetailSource.entries.firstOrNull { it.value == value } }
                                 ?: DetailSource.Online
-                            LaunchedEffect(wordId, source) {
-                                if (wordId != 0) {
-                                    when (source) {
-                                        DetailSource.Bookmark -> viewModel.openBookmarkedDetailsById(wordId)
-                                        DetailSource.Online -> viewModel.openDetailsById(wordId)
-                                    }
-                                }
+                            val page = viewModel<ShinjikaiViewModel.WordPage> {
+                                viewModel.WordPage(wordId, source)
                             }
                             DetailScreenContent(
+                                page = page,
                                 useOfflineMode = settings.useOfflineMode,
                                 selectedAnkiDeckName = settings.selectedAnkiDeckName,
                                 loadJapaneseTextToSpeech = japaneseTextToSpeech::await,
@@ -465,8 +471,7 @@ fun ShinjikaiApp(
                                 viewModel = viewModel,
                                 onGoBack = { navController.popBackStack() },
                                 onOpenCategorySearch = { categoryId, categoryName ->
-                                    viewModel.openCategory(categoryId, categoryName)
-                                    navController.navigate(AppRoute.Category.route)
+                                    navController.navigate("category/$categoryId?name=${Uri.encode(categoryName)}")
                                 },
                                 onOpenGlossaryReference = { referenceId ->
                                     viewModel.prefetchDetails(referenceId)
@@ -545,7 +550,7 @@ private fun IntroductionScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars)
+                .safeDrawingPadding()
                 .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
@@ -1079,6 +1084,7 @@ private fun IntroPill(
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun DetailScreenContent(
+    page: ShinjikaiViewModel.WordPage,
     useOfflineMode: Boolean,
     selectedAnkiDeckName: String,
     loadJapaneseTextToSpeech: suspend () -> TextToSpeech?,
@@ -1092,7 +1098,7 @@ private fun DetailScreenContent(
     onOpenRelatedWord: (com.shinjikai.dictionary.data.RelatedWordItem) -> Unit
 ) {
     val context = LocalContext.current
-    val detailState = viewModel.detailUiState
+    val detailState = page.state
     val item = detailState.selectedItem
     val addToAnkiLabel = stringResource(R.string.detail_add_to_anki)
     val addToAnkiSuccessMessage = stringResource(R.string.detail_add_to_anki_success)
@@ -1101,12 +1107,6 @@ private fun DetailScreenContent(
     val addToAnkiNotInstalledMessage = stringResource(R.string.detail_add_to_anki_not_installed)
     val addToAnkiNoAudioMessage = stringResource(R.string.detail_add_to_anki_success_no_audio)
     val coroutineScope = rememberCoroutineScope()
-    val ankiNote = remember(useOfflineMode, detailState.selectedItem, detailState.details) {
-        buildDetailAnkiNoteContent(
-            useOfflineMode = useOfflineMode,
-            detailState = detailState
-        )
-    }
     var pendingAnkiNote by remember { mutableStateOf<AnkiNoteContent?>(null) }
     var ankiAddedItemId by remember { mutableStateOf<Int?>(null) }
     var isAddingToAnki by remember { mutableStateOf(false) }
@@ -1174,15 +1174,23 @@ private fun DetailScreenContent(
 
     val detailActions = DetailActions(
         isBookmarked = detailState.isBookmarked,
-        onToggleBookmark = { item?.let(viewModel::toggleBookmark) },
+        onToggleBookmark = {
+            item?.let { viewModel.toggleBookmark(it, detailState.details.takeUnless { detailState.needsExtras }) }
+        },
         isAddedToAnki = item?.id != null && item.id == ankiAddedItemId,
         isAddingToAnki = isAddingToAnki,
         onAddToAnki = {
-            val note = ankiNote
-            if (note == null) {
-                Toast.makeText(context, addToAnkiFailedMessage, Toast.LENGTH_SHORT).show()
-            } else {
+            if (!isAddingToAnki) coroutineScope.launch {
+                isAddingToAnki = true
+                val complete = page.completeDetails()
+                val note = complete?.let {
+                    withContext(Dispatchers.Default) {
+                        buildDetailAnkiNoteContent(useOfflineMode, detailState.copy(details = it))
+                    }
+                }
+                isAddingToAnki = false
                 when {
+                    note == null -> Toast.makeText(context, addToAnkiFailedMessage, Toast.LENGTH_SHORT).show()
                     AnkiExporter.canRequestDirectAdd(context) &&
                         !AnkiExporter.hasDatabasePermission(context) -> {
                         pendingAnkiNote = note
@@ -1204,7 +1212,6 @@ private fun DetailScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 16.dp),
             useOfflineMode = useOfflineMode,
             detailState = detailState,
@@ -1212,7 +1219,8 @@ private fun DetailScreenContent(
             context = context,
             clipboardManager = clipboardManager,
             focusManager = focusManager,
-            viewModel = viewModel,
+            onRetry = page::load,
+            onLoadExtras = page::loadExtras,
             onOpenCategorySearch = onOpenCategorySearch,
             onOpenGlossaryReference = onOpenGlossaryReference,
             onOpenRelatedWord = onOpenRelatedWord,
@@ -1236,26 +1244,30 @@ private object OpenZipDocumentContract : ActivityResultContract<Unit, Uri?>() {
 /** Destination that hosts the bottom bar tabs; an optional query opens it on search results. */
 private const val HomeRoutePattern = "search?${AppRoute.SEARCH_QUERY_ARG}={${AppRoute.SEARCH_QUERY_ARG}}"
 
+// NavHost seeks these transitions during a predictive back gesture. Keep the
+// previous page visible just behind the incoming one, including in RTL.
 private fun AnimatedContentTransitionScope<*>.detailEnterTransition() =
     slideIntoContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.Start,
-        animationSpec = tween(160)
-    ) + fadeIn(animationSpec = tween(140))
+        animationSpec = tween(250)
+    ) + fadeIn(tween(130))
 
 private fun AnimatedContentTransitionScope<*>.detailExitTransition() =
     slideOutOfContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.Start,
-        animationSpec = tween(140)
-    ) + fadeOut(animationSpec = tween(100))
+        animationSpec = tween(250),
+        targetOffset = { it / 4 }
+    ) + fadeOut(tween(220))
 
 private fun AnimatedContentTransitionScope<*>.detailPopEnterTransition() =
     slideIntoContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.End,
-        animationSpec = tween(160)
-    ) + fadeIn(animationSpec = tween(140))
+        animationSpec = tween(250),
+        initialOffset = { it / 4 }
+    ) + fadeIn(tween(180))
 
 private fun AnimatedContentTransitionScope<*>.detailPopExitTransition() =
     slideOutOfContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.End,
-        animationSpec = tween(140)
-    ) + fadeOut(animationSpec = tween(100))
+        animationSpec = tween(250)
+    ) + fadeOut(tween(180))

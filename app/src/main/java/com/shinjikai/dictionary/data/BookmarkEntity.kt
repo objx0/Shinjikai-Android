@@ -13,3 +13,12 @@ data class BookmarkEntity(
     val detailsSavedAt: Long? = null,
     val createdAt: Long = java.util.Date().time
 )
+
+// Avoid fetching full dictionary entries when loading the list or exporting CSV.
+data class BookmarkSummary(
+    val id: Int,
+    val primaryWriting: String,
+    val kana: String,
+    val meaningSummary: String,
+    val createdAt: Long
+)

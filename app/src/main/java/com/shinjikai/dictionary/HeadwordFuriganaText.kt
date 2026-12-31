@@ -41,7 +41,7 @@ internal fun HeadwordFuriganaText(
         BoxWithConstraints(modifier = modifier) {
             val textMeasurer = rememberTextMeasurer()
             val maxWidthPx = constraints.maxWidth
-            val fittedStyle = remember(cleanText, baseStyle, maxWidthPx) {
+            val fittedStyle = remember(textMeasurer, cleanText, baseStyle, maxWidthPx) {
                 fitHeadwordStyle(textMeasurer, cleanText, baseStyle, maxWidthPx)
             }
             HeadwordFuriganaText(
@@ -197,20 +197,8 @@ private fun buildSegmentsFromWritingParts(
 ): List<HeadwordRubySegment>? {
     if (parts.isEmpty()) return null
     val segments = mutableListOf<HeadwordRubySegment>()
-    var pendingKanjiBase = StringBuilder()
-    var pendingKanjiRuby = StringBuilder()
     var partIndex = 0
     var textIndex = 0
-    var matched = false
-
-    fun flushPendingKanji() {
-        if (pendingKanjiBase.isEmpty()) return
-        val base = pendingKanjiBase.toString()
-        val ruby = pendingKanjiRuby.toString().takeIf { it.isNotBlank() && it != base }
-        segments += HeadwordRubySegment(base = base, ruby = ruby)
-        pendingKanjiBase = StringBuilder()
-        pendingKanjiRuby = StringBuilder()
-    }
 
     while (textIndex < text.length) {
         val codePoint = Character.codePointAt(text, textIndex)
@@ -222,29 +210,21 @@ private fun buildSegmentsFromWritingParts(
             part.kanji == codePoint &&
             part.reading.isNotBlank()
         ) {
-            matched = true
             partIndex += 1
             part.reading.trim()
         } else {
             null
         }
 
-        if (isKanji && ruby != null && ruby != charText) {
-            // Each kanji keeps its own reading so the furigana sits right above it
-            // (老齢基礎年金 -> ろう|れい|き|そ|ねん|きん), instead of one block over the word.
-            flushPendingKanji()
-            segments += HeadwordRubySegment(base = charText, ruby = ruby)
-        } else {
-            flushPendingKanji()
-            segments += HeadwordRubySegment(
-                base = charText,
-                ruby = ruby?.takeIf { isKanji && it != charText }
-            )
-        }
+        // Incomplete parts lose readings. Let the full kana alignment handle those words.
+        if (isKanji && ruby == null) return null
+        segments += HeadwordRubySegment(
+            base = charText,
+            ruby = ruby?.takeIf { isKanji && it != charText }
+        )
         textIndex += Character.charCount(codePoint)
     }
-    flushPendingKanji()
-    return segments.takeIf { matched }
+    return segments.takeIf { partIndex == parts.size }
 }
 
 private fun tokenizeHeadword(text: String): List<HeadwordRubyToken> {

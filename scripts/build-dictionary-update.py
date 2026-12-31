@@ -112,7 +112,8 @@ def main():
     delta_path = OUT / "delta.jsonl.xz"
     tmp_delta = OUT / "delta.jsonl.xz.tmp"
     upstream_ids, new_ids, changed_ids = set(), [], []
-    with lzma.open(tmp_delta, "wt", encoding="utf-8", preset=9 | lzma.PRESET_EXTREME) as out:
+    # A 4 MiB dictionary is enough for incremental updates and limits Android decoder memory.
+    with lzma.open(tmp_delta, "wt", encoding="utf-8", preset=4) as out:
         for path in sorted(glob.glob(str(upstream / "shinjikai_data/*.jsonl"))):
             with open(path, encoding="utf-8") as f:
                 for raw in f:

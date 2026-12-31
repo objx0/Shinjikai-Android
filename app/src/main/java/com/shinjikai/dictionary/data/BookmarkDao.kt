@@ -9,14 +9,14 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BookmarkDao {
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
-    suspend fun getAll(): List<BookmarkEntity>
+    @Query("SELECT id, primaryWriting, kana, meaningSummary, createdAt FROM bookmarks ORDER BY createdAt DESC, id DESC")
+    suspend fun getAll(): List<BookmarkSummary>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: BookmarkEntity)
 
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
-    fun pagingSource(): PagingSource<Int, BookmarkEntity>
+    @Query("SELECT id, primaryWriting, kana, meaningSummary, createdAt FROM bookmarks ORDER BY createdAt DESC, id DESC")
+    fun pagingSource(): PagingSource<Int, BookmarkSummary>
 
     @Query("SELECT id FROM bookmarks")
     fun observeIds(): Flow<List<Int>>

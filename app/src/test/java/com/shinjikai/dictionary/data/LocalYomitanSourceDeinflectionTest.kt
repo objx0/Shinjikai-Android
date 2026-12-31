@@ -152,15 +152,21 @@ class LocalYomitanSourceDeinflectionTest {
 
         override suspend fun deleteTermsForSource(source: String) = Unit
 
+        override suspend fun existingTermIds(ids: List<Int>): List<Int> = emptyList()
+        override suspend fun existingTermIdsForSource(ids: List<Int>, source: String): List<Int> = emptyList()
+        override suspend fun deleteCategoryRefsForTerms(ids: List<Int>) = Unit
+        override suspend fun deleteTermsFtsByIds(ids: List<Int>) = Unit
+        override suspend fun deleteTermsByIds(ids: List<Int>) = Unit
+
         override suspend fun nextNegativeTermId(): Int = -1
 
         override suspend fun setSourceEnabled(source: String, enabled: Boolean) = Unit
 
         override suspend fun countCategoryRefs(): Int = 0
 
-        override suspend fun loadCategoryTermsPaged(categoryId: Int, sortByKana: Boolean, limit: Int, offset: Int): List<YomitanTermListRow> = emptyList()
+        override suspend fun categoryIds(categoryId: Int, sortByKana: Boolean) = intArrayOf()
 
-        override suspend fun countCategoryTerms(categoryId: Int): Int = 0
+        override suspend fun exactMatches(candidates: List<String>): List<YomitanTermListRow> = emptyList()
 
         override suspend fun upsertAll(items: List<YomitanTermEntity>) = Unit
 
@@ -182,17 +188,7 @@ class LocalYomitanSourceDeinflectionTest {
 
         override suspend fun loadPreviewTerms(limit: Int): List<YomitanTermListRow> = emptyList()
 
-        override suspend fun countFeaturedTerms(minDifficulty: Int): Int = 0
-
-        override suspend fun loadFeaturedTermAt(minDifficulty: Int, offset: Int): YomitanTermListRow? = null
-
-        override suspend fun loadRandomFeaturedTerms(
-            minDifficulty: Int,
-            excludeId: Int,
-            limit: Int
-        ): List<YomitanTermListRow> = emptyList()
-
-        override suspend fun loadRandomTerm(): YomitanTermListRow? = null
+        override suspend fun eligibleIds(minimum: Int) = intArrayOf()
 
         override suspend fun upsertMeta(meta: YomitanMetaEntity) = Unit
 

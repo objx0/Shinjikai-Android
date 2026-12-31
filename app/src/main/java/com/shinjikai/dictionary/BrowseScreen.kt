@@ -12,7 +12,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -300,7 +305,7 @@ private fun RandomEntryButton(onClick: () -> Unit) {
     val label = stringResource(R.string.browse_random)
     Row(
         modifier = Modifier
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(ShinjikaiUi.PillShape)
             .background(colors.surface)
             .border(1.dp, colors.outlineVariant, ShinjikaiUi.PillShape)
@@ -343,16 +348,19 @@ private fun KanaJumpStrip(
             modifier = Modifier.padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth().selectableGroup()) {
-                KanaRows.forEach { row ->
-                    KanaCell(
-                        kana = row.first(),
-                        isSelected = row == selectedRow,
-                        selectedFill = colors.primary,
-                        selectedText = colors.onPrimary,
-                        onClick = { onSelect(row.first()) },
-                        modifier = Modifier.weight(1f)
-                    )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val cellWidth = maxOf(maxWidth / KanaRows.size, with(LocalDensity.current) { 20.sp.toDp() })
+                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+                    KanaRows.forEach { row ->
+                        KanaCell(
+                            kana = row.first(),
+                            isSelected = row == selectedRow,
+                            selectedFill = colors.primary,
+                            selectedText = colors.onPrimary,
+                            onClick = { onSelect(row.first()) },
+                            modifier = Modifier.widthIn(min = cellWidth)
+                        )
+                    }
                 }
             }
             HorizontalDivider(
@@ -387,7 +395,7 @@ private fun KanaCell(
     val label = stringResource(R.string.browse_jump_row_a11y, kana.toString())
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(ShinjikaiUi.PillShape)
             .background(if (isSelected) selectedFill else Color.Transparent)
             .selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick)

@@ -2,10 +2,12 @@ package com.shinjikai.dictionary
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -74,9 +76,7 @@ fun BookmarksScreenContent(
     val timeFormatter = remember(locale) {
         SimpleDateFormat("HH:mm", locale)
     }
-    val allIds = remember(uiState.items) {
-        uiState.items.mapTo(linkedSetOf()) { it.id }
-    }
+    val allIds = uiState.ids
 
     LaunchedEffect(uiState.isEditMode, allIds) {
         viewModel.pruneBookmarkSelection(if (uiState.isEditMode) allIds else emptySet())
@@ -129,6 +129,7 @@ fun BookmarksScreenContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
+                        .verticalScroll(rememberScrollState())
                         .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = ShinjikaiUi.BottomBarClearance),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -151,7 +152,7 @@ fun BookmarksScreenContent(
                     item(key = "bookmarks-header") { header() }
                     items(
                         count = bookmarks.itemCount,
-                        key = { index -> bookmarks[index]?.id ?: "bookmark-$index" },
+                        key = { index -> bookmarks.peek(index)?.id ?: "bookmark-$index" },
                         contentType = { "bookmark-entry" }
                     ) { index ->
                         val bookmark = bookmarks[index] ?: return@items
@@ -177,7 +178,7 @@ fun BookmarksScreenContent(
                                 },
                                 previewMaxLines = if (uiState.useOfflineMode || uiState.activeCategoryId != null) 1 else Int.MAX_VALUE,
                                 previewText = if (uiState.useOfflineMode) null else item.meaningSummary,
-                                highlighted = uiState.isEditMode && isSelected,
+                                selected = uiState.isEditMode && isSelected,
                                 footer = {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -215,11 +216,7 @@ fun BookmarksScreenContent(
                     isAllSelected = isAllSelected,
                     onDone = { viewModel.updateBookmarkEditMode(false) },
                     onToggleSelectAll = {
-                        if (isAllSelected) {
-                            viewModel.pruneBookmarkSelection(emptySet())
-                        } else {
-                            (allIds - uiState.selectedIds).forEach(viewModel::toggleBookmarkSelection)
-                        }
+                        viewModel.selectBookmarks(if (isAllSelected) emptySet() else allIds)
                     },
                     onDelete = { viewModel.requestDeleteBookmarks(uiState.selectedIds) },
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -232,7 +229,7 @@ fun BookmarksScreenContent(
             val idsList = ids.toList()
             val label = if (idsList.size == 1) {
                 val firstId = idsList.first()
-                val target = uiState.items.firstOrNull { it.id == firstId }?.item
+                val target = bookmarks.itemSnapshotList.items.firstOrNull { it.id == firstId }?.item
                 (target?.primaryWriting ?: "").ifBlank {
                     (target?.kana ?: "").ifBlank { fallbackBookmarkLabel.format(firstId) }
                 }
@@ -279,7 +276,7 @@ private fun BookmarksEditBar(
             modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .height(64.dp)
+                .heightIn(min = 64.dp)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -294,7 +291,7 @@ private fun BookmarksEditBar(
                 ) {
                     Row(
                         modifier = Modifier
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -319,8 +316,7 @@ private fun BookmarksEditBar(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
+                    textAlign = TextAlign.Center
                 )
                 IconButton(onClick = onToggleSelectAll, modifier = Modifier.size(48.dp)) {
                     Icon(

@@ -12,7 +12,15 @@ if (firebaseEnabled) {
     apply(plugin = "com.google.firebase.crashlytics")
 }
 
+// The optional Android host suite builds the real dictionary and renders Compose without a device.
+val androidHostTests = providers.gradleProperty("androidHostTests").orNull.toBoolean()
+
 android {
+    if (androidHostTests) {
+        sourceSets.getByName("test").java.srcDir("src/androidHostTest/java")
+        testOptions.unitTests.isIncludeAndroidResources = true
+    }
+
     namespace = "com.shinjikai.dictionary"
     compileSdk = 36
 
@@ -63,7 +71,8 @@ android {
     }
 
     androidResources {
-        noCompress += setOf("xz", "gz")
+        // AGP expands *.gz during asset merging. Keep the index as *.gzip for a byte-for-byte copy.
+        noCompress += setOf("xz", "gz", "gzip", "jpg", "jpeg", "JPG", "png", "webp", "avif")
     }
 }
 
@@ -115,6 +124,34 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    if (androidHostTests) {
+        testImplementation(composeBom)
+        testImplementation("androidx.compose.ui:ui-test-junit4")
+        testImplementation("org.robolectric:robolectric:4.18.1")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+}
+
+// Package individually addressable pictures alongside the index and detail groups.
+// Use one task across build variants and keep the source JSONL for the update tooling.
+val dictionaryAssets = tasks.register<Sync>("prepareDictionaryAssets") {
+    dependsOn(":dictionary-builder:buildDictionary", ":dictionary-builder:buildPictures")
+    from("src/main/assets") {
+        exclude("bundled_dictionary/shinjikai_data/**", "bundled_dictionary/yomitan_images.part*.tar.xz")
+    }
+    from(project(":dictionary-builder").layout.buildDirectory.dir("generated/pictures"))
+    from(project(":dictionary-builder").layout.buildDirectory.dir("generated/assets"))
+    into(layout.buildDirectory.dir("generated/dictionaryAssets"))
+}
+android.sourceSets.getByName("main").assets.setSrcDirs(listOf(layout.buildDirectory.dir("generated/dictionaryAssets")))
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(dictionaryAssets)
+}
+
+if (androidHostTests) {
+    tasks.withType<Test>().configureEach {
+        maxHeapSize = "3g"
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    }
 }

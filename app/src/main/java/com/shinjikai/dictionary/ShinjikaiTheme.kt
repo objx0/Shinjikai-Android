@@ -1,12 +1,13 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.shinjikai.dictionary
 
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.annotation.DrawableRes
@@ -306,8 +307,7 @@ object ShinjikaiUi {
 
     /** Space scrolling content needs to end 16dp above the floating bar, in any system navigation mode. */
     val BottomBarClearance: Dp
-        @Composable get() = BottomBarHeight + BottomBarMargin + 16.dp +
-            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        @Composable get() = if (WindowInsets.isImeVisible) 16.dp else BottomBarHeight + BottomBarMargin + 16.dp
     val SuccessColor = Color(0xFF1F8A55)
 
     @Composable

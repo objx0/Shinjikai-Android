@@ -27,7 +27,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -53,6 +53,7 @@ jobs:
             echo "No release APK was produced." >&2
             exit 1
           fi
+          python3 scripts/verify-bundled-index.py "$built_apk"
           cp "$built_apk" "dist/shinjikai-${release_tag}.apk"
           {
             echo "RELEASE_TAG=${release_tag}"

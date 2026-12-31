@@ -16,7 +16,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.room.withTransaction
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
@@ -37,14 +40,16 @@ import com.shinjikai.dictionary.data.CategorySort
 import com.shinjikai.dictionary.data.DictionaryUpdateResult
 import com.shinjikai.dictionary.data.DictionaryUpdater
 import com.shinjikai.dictionary.data.UpdateFeedUnavailableException
-import com.shinjikai.dictionary.data.ImportPreviewEntry
+import com.shinjikai.dictionary.data.BundledPictures
+import com.shinjikai.dictionary.data.BundledDetailReader
+import com.shinjikai.dictionary.data.TermSampler
+import com.shinjikai.dictionary.data.WordPreview
 import com.shinjikai.dictionary.data.DictionarySource
 import com.shinjikai.dictionary.data.InstalledDictionaryRecord
 import com.shinjikai.dictionary.data.InstalledDictionaryStore
 import com.shinjikai.dictionary.data.LocalYomitanSource
 import com.shinjikai.dictionary.data.OFFLINE_IMAGE_DIR_META_KEY
 import com.shinjikai.dictionary.data.RecentSearchStore
-import com.shinjikai.dictionary.data.RelatedWordItem
 import com.shinjikai.dictionary.data.RawShinjikaiImporter
 import com.shinjikai.dictionary.data.RecentSearchEntry
 import com.shinjikai.dictionary.data.SearchItem
@@ -92,17 +97,20 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     private val settingsStore = SettingsStore(context)
     private val installedDictionaryStore = InstalledDictionaryStore(context)
     private val recentSearchStore = RecentSearchStore(context)
-    private val bookmarkRepository = BookmarkRepository(database.bookmarkDao(), database.yomitanDao())
+    private val pictures = BundledPictures(context)
+    private val pages = BundledDetailReader { context.assets.open(it) }
+    private var sampler = TermSampler(database.yomitanDao())
+    private val bookmarkRepository = BookmarkRepository(
+        database.bookmarkDao(), database.yomitanDao(), resolvePictures = pictures::resolve
+    )
     private val bundledDictionaryInstaller = BundledDictionaryInstaller(context, database)
     private val dictionaryUpdater = DictionaryUpdater(context, database)
     private var dictionaryUpdateJob: Job? = null
-    private val searchSpec = MutableStateFlow<SearchRequestSpec?>(null)
+    private val searchSpec = mutableStateOf<SearchRequestSpec?>(null)
     private val searchRefreshNonce = MutableStateFlow(0)
-    private var detailsLoadJob: Job? = null
     private var dictionaryInstallJob: Job? = null
-    private var dictionaryImagesJob: Job? = null
     private var isOfflineDataOperationActive = false
-    private val detailPrefetches = mutableMapOf<Int, Deferred<Result<WordDetailsResponse>>>()
+    private val detailPrefetches = mutableMapOf<Int, Deferred<Result<WordPreview>>>()
     private var categoriesPreloadJob: Job? = null
     private val bookmarkMutationMutex = Mutex()
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow
@@ -115,6 +123,7 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         set(value) {
             field = value
             repository = ShinjikaiRepository(source = value)
+            synchronized(detailPrefetches) { detailPrefetches.clear() }
             categoriesPreloadJob?.cancel()
             categoriesPreloadJob = null
             categoryNameById = emptyMap()
@@ -123,14 +132,16 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
 
     private var repository: ShinjikaiRepository = ShinjikaiRepository(source = dictionarySource)
 
+    private var exactPreview by mutableStateOf<List<SearchItem>>(emptyList())
     private val _searchTotalCount = MutableStateFlow<Int?>(null)
 
     /** Total matches for the current search query (all pages), or null until the first page loads. */
     val searchTotalCount: StateFlow<Int?> = _searchTotalCount
 
-    val searchResults: Flow<PagingData<SearchItem>> = combine(searchSpec, searchRefreshNonce) { spec, _ -> spec }
+    val searchResults: Flow<PagingData<SearchItem>> = combine(snapshotFlow { searchSpec.value }, searchRefreshNonce) { spec, _ -> spec }
         .flatMapLatest { spec ->
             _searchTotalCount.value = null
+            exactPreview = emptyList()
             if (spec == null || spec.mode == ResultMode.None) {
                 flowOf(PagingData.empty())
             } else {
@@ -141,7 +152,9 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
                         enablePlaceholders = false
                     ),
                     pagingSourceFactory = {
-                        SearchPagingSource(repository = repository, spec = spec) { total ->
+                        SearchPagingSource(repository, spec, onPreview = { items ->
+                            if (searchSpec.value == spec) exactPreview = items
+                        }) { total ->
                             if (searchSpec.value == spec) _searchTotalCount.value = total
                         }
                     }
@@ -150,56 +163,23 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         }
         .cachedIn(viewModelScope)
 
-    private val categorySpec = MutableStateFlow<SearchRequestSpec?>(null)
-
-    /** Name of the category shown on the category results screen. */
-    var categoryScreenName by mutableStateOf<String?>(null)
-        private set
-
-    private val _categorySort = MutableStateFlow(CategorySort.Commonness)
-    val categorySort: StateFlow<CategorySort> = _categorySort
-
-    private val _categoryTotalCount = MutableStateFlow<Int?>(null)
-
-    /** Words in the open category (all pages), or null until the first page loads. */
-    val categoryTotalCount: StateFlow<Int?> = _categoryTotalCount
-
-    /** Results for the category screen; kept apart from [searchResults] so the search tab is untouched. */
-    val categoryResults: Flow<PagingData<SearchItem>> = combine(categorySpec, searchRefreshNonce) { spec, _ -> spec }
-        .flatMapLatest { spec ->
-            if (spec == null) {
-                flowOf(PagingData.empty())
-            } else {
-                Pager(
-                    config = PagingConfig(
-                        pageSize = 30,
-                        prefetchDistance = 15,
-                        enablePlaceholders = false
-                    ),
-                    pagingSourceFactory = {
-                        SearchPagingSource(repository = repository, spec = spec) { total ->
-                            if (categorySpec.value?.categoryId == spec.categoryId) _categoryTotalCount.value = total
-                        }
-                    }
-                ).flow
+    // Each category destination owns its pager. Going back through a chain of
+    // category → word → category restores the original sort, count and pages.
+    inner class CategoryPage(private val id: Int) : ViewModel() {
+        private val selectedSort = MutableStateFlow(CategorySort.Commonness)
+        val sort: StateFlow<CategorySort> = selectedSort
+        private val count = MutableStateFlow<Int?>(null)
+        val total: StateFlow<Int?> = count
+        val results = combine(selectedSort, searchRefreshNonce) { order, _ -> order }
+            .flatMapLatest { order ->
+                val spec = SearchRequestSpec(ResultMode.Category, categoryId = id, categorySort = order)
+                Pager(PagingConfig(pageSize = 30, prefetchDistance = 15, enablePlaceholders = false)) {
+                    SearchPagingSource(repository, spec) { count.value = it }
+                }.flow
             }
-        }
-        .cachedIn(viewModelScope)
+            .cachedIn(viewModelScope)
 
-    fun openCategory(categoryId: Int, categoryName: String) {
-        categoryScreenName = categoryName
-        if (categorySpec.value?.categoryId != categoryId) _categoryTotalCount.value = null
-        categorySpec.value = SearchRequestSpec(
-            mode = ResultMode.Category,
-            categoryId = categoryId,
-            categoryName = categoryName,
-            categorySort = _categorySort.value
-        )
-    }
-
-    fun setCategorySort(sort: CategorySort) {
-        _categorySort.value = sort
-        categorySpec.value = categorySpec.value?.copy(categorySort = sort)
+        fun setSort(order: CategorySort) { selectedSort.value = order }
     }
 
     val bookmarkPagingFlow: Flow<PagingData<BookmarkItem>> =
@@ -241,19 +221,12 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
 
     var term by mutableStateOf("")
     var activeResultQuery by mutableStateOf("")
-    var loadingDetails by mutableStateOf(false)
-    var detailsError by mutableStateOf<String?>(null)
-    var details by mutableStateOf<WordDetailsResponse?>(null)
-    var selectedItem by mutableStateOf<SearchItem?>(null)
-    private var detailsOpenedFromBookmarks by mutableStateOf(false)
-
     private var introDismissedThisSession by mutableStateOf(false)
 
     var activeCategoryId by mutableStateOf<Int?>(null)
     var activeCategoryName by mutableStateOf<String?>(null)
     var categoryNameById by mutableStateOf<Map<Int, String>>(emptyMap())
 
-    val bookmarkedItems = mutableStateListOf<BookmarkItem>()
 
     var isBookmarkEditMode by mutableStateOf(false)
     var selectedBookmarkIds by mutableStateOf<Set<Int>>(emptySet())
@@ -265,15 +238,11 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     val offlinePreviewItems = mutableStateListOf<SearchItem>()
     private var isLandingLoaded by mutableStateOf(false)
     private var wordOfTheDay by mutableStateOf<SearchItem?>(null)
-    private var featuredMinDifficulty = FEATURED_MIN_DIFFICULTY
 
     var isImportingOfflineData by mutableStateOf(false)
     var offlineImportError by mutableStateOf(false)
     var offlineImportProgress by mutableStateOf(0f)
     var offlineImportPhase by mutableStateOf<String?>(null)
-    var offlineIndexedCount by mutableStateOf(0)
-    var offlineImportPreview by mutableStateOf<ImportPreviewEntry?>(null)
-    private var isImportFinishing by mutableStateOf(false)
     var offlineImportStatus by mutableStateOf<String?>(null)
     var offlineLastImportEpochMs by mutableStateOf<Long?>(null)
     var offlineTermCount by mutableStateOf(0)
@@ -293,13 +262,14 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     val searchUiState: SearchUiState
         get() = SearchUiState(
             term = term,
+            resultQuery = activeResultQuery,
+            exactPreview = exactPreview,
             activeCategoryId = activeCategoryId,
             activeCategoryName = activeCategoryName,
             resultMode = searchSpec.value?.mode ?: ResultMode.None,
             recentSearches = recentSearches.toList(),
             offlinePreviewItems = offlinePreviewItems.toList(),
             isLandingLoaded = isLandingLoaded,
-            isImportFinishing = isImportFinishing,
             wordOfTheDay = wordOfTheDay,
             isWordOfTheDayBookmarked = wordOfTheDay?.let { bookmarkedIds.contains(it.id) } == true,
             isImportingOfflineData = isImportingOfflineData,
@@ -307,29 +277,13 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
             offlineImportStatus = offlineImportStatus,
             offlineImportPhase = offlineImportPhase,
             offlineImportProgress = offlineImportProgress,
-            offlineIndexedCount = offlineIndexedCount,
-            offlineImportPreview = offlineImportPreview,
             offlineTermCount = offlineTermCount,
             isOfflineDictionaryStateLoaded = isOfflineDictionaryStateLoaded
         )
 
-    val detailUiState: DetailUiState
-        get() = DetailUiState(
-            loading = loadingDetails,
-            error = detailsError,
-            details = details,
-            selectedItem = selectedItem,
-            isBookmarked = selectedItem?.let { item ->
-                bookmarkedIds.contains(item.id)
-            } == true,
-            categoryNameById = categoryNameById,
-            isImportingOfflineData = isImportingOfflineData,
-            offlineImportPhase = offlineImportPhase
-        )
-
     val bookmarksUiState: BookmarksUiState
         get() = BookmarksUiState(
-            items = bookmarkedItems.toList(),
+            ids = bookmarkedIds,
             isEditMode = isBookmarkEditMode,
             selectedIds = selectedBookmarkIds,
             pendingDeletionIds = pendingBookmarkDeletionIds,
@@ -379,19 +333,12 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settings.collect { observedSettings = it } }
         installBundledDictionaryIfNeeded()
         viewModelScope.launch { settingsStore.ensureOfflineMode() }
-        refreshOfflineTermCount(waitForBundledInstall = true)
-        refreshOfflinePreview()
         scheduleAutomaticDictionaryUpdate()
 
         viewModelScope.launch {
             settings.collect {
                 requestCategoriesPreload()
             }
-        }
-
-        viewModelScope.launch {
-            bookmarkedItems.clear()
-            bookmarkedItems.addAll(bookmarkRepository.getAll())
         }
 
         viewModelScope.launch {
@@ -420,40 +367,31 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearCategorySearch() {
-        activeCategoryId = null
-        activeCategoryName = null
+        exactPreview = emptyList()
         term = ""
-        searchSpec.value = null
+        clearSearchResults()
     }
 
-    private var liveSearchJob: Job? = null
-
-    /** Typing in the search field: results follow after a short pause, no submit needed. */
+    // Emit a new generation immediately so Paging cancels work for obsolete queries.
+    // The delay for the broader match lives in the cancellable first page load.
     fun onSearchTermChange(value: String) {
         if (value == term) return
         term = value
-        liveSearchJob?.cancel()
-        if (value.isBlank()) {
+        val query = liveSearchQuery(value)
+        if (query.isBlank()) {
             clearSearchResults()
-            return
-        }
-        liveSearchJob = viewModelScope.launch {
-            delay(LIVE_SEARCH_DELAY_MS)
-            val query = liveSearchQuery(value)
-            if (query.isBlank()) {
-                clearSearchResults()
-            } else {
-                // Not saved to history: half-typed words don't belong there.
-                activeCategoryId = null
-                activeCategoryName = null
-                activeResultQuery = query
-                searchSpec.value = SearchRequestSpec(mode = ResultMode.Search, query = query)
-            }
+        } else if (activeResultQuery != query || activeCategoryId != null) {
+            activeCategoryId = null
+            activeCategoryName = null
+            exactPreview = emptyList()
+            activeResultQuery = query
+            searchSpec.value = SearchRequestSpec(mode = ResultMode.Search, query = query, live = true)
         }
     }
 
     /** Drops the results but keeps what is typed in the field. */
     private fun clearSearchResults() {
+        exactPreview = emptyList()
         activeCategoryId = null
         activeCategoryName = null
         activeResultQuery = ""
@@ -466,7 +404,7 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runSearchForTerm(rawTerm: String) {
-        liveSearchJob?.cancel()
+        exactPreview = emptyList()
         val query = rawTerm.trim()
 
         if (query.isBlank()) {
@@ -538,148 +476,109 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         searchSpec.value = nextSpec
     }
 
-    private fun openDetailsInternal(item: SearchItem) {
-        detailsLoadJob?.cancel()
-        detailsOpenedFromBookmarks = false
-        selectedItem = item
-        details = null
-        detailsError = null
-        loadingDetails = true
-
-        detailsLoadJob = viewModelScope.launch {
-            val result = takePrefetchedDetails(item.id)?.await()
-                ?: repository.loadWordDetails(item.id)
-            loadingDetails = false
-            result.onSuccess { details = it }
-                .onFailure { detailsError = it.message ?: context.getString(R.string.error_details_load) }
-            requestCategoriesPreload()
-        }
-    }
-
-    fun openDetails(item: SearchItem) {
-        openDetailsInternal(item)
-    }
-
     fun prefetchDetails(id: Int) {
         if (id == 0) return
         synchronized(detailPrefetches) {
             if (detailPrefetches[id]?.isActive == true) return
+            if (detailPrefetches.size >= 8) detailPrefetches.remove(detailPrefetches.keys.first())
             detailPrefetches[id] = viewModelScope.async {
-                repository.loadWordDetails(id)
+                repository.previewWord(id)
             }
         }
     }
 
-    fun openBookmarkedDetails(item: SearchItem) {
-        detailsLoadJob?.cancel()
-        detailsOpenedFromBookmarks = true
-        selectedItem = item
-        details = null
-        detailsError = null
-        loadingDetails = true
-        detailsLoadJob = viewModelScope.launch {
-            val cached = withContext(Dispatchers.IO) {
-                bookmarkRepository.getSavedDetails(item.id)
+    // Scoped to a NavBackStackEntry. Both incoming and outgoing pages can be
+    // visible during a transition and must never share the selected word.
+    inner class WordPage(private val id: Int, private val source: DetailSource) : ViewModel() {
+        private var result by mutableStateOf<Result<WordDetailsResponse>?>(null)
+        private var needsExtras by mutableStateOf(false)
+        private var extras by mutableStateOf<Deferred<Result<WordDetailsResponse>>?>(null)
+        private var extraError by mutableStateOf(false)
+
+        val state: DetailUiState
+            get() = DetailUiState(
+                loading = result == null,
+                needsExtras = needsExtras,
+                error = if (extraError) context.getString(R.string.error_details_load) else result?.exceptionOrNull()?.let {
+                    context.getString(if (source == DetailSource.Bookmark) R.string.error_bookmark_not_available_offline else R.string.error_details_load)
+                },
+                details = result?.getOrNull(),
+                selectedItem = result?.getOrNull()?.word?.let { word ->
+                    SearchItem(
+                        id = id,
+                        kana = word.kana,
+                        writings = word.writings,
+                        meaningSummary = word.meanings.firstOrNull { it.arabic.isNotBlank() }?.arabic.orEmpty(),
+                        jlpt = word.jlpt,
+                        difficulty = word.difficulty
+                    )
+                },
+                isBookmarked = id in bookmarkedIds,
+                categoryNameById = categoryNameById,
+                isImportingOfflineData = isImportingOfflineData,
+                offlineImportPhase = offlineImportPhase
+            )
+
+        init { load() }
+
+        fun load() {
+            if (extraError) {
+                extraError = false
+                loadExtras()
+                return
             }
-            if (cached != null) {
-                details = cached
-            } else {
-                // Older database migrations could leave bookmarks without detailsJson.
-                // Recover from the installed local dictionary when possible.
-                repository.loadWordDetails(item.id)
-                    .onSuccess { details = it }
-                    .onFailure {
-                        detailsError = context.getString(R.string.error_bookmark_not_available_offline)
+            result = null
+            viewModelScope.launch {
+                requestCategoriesPreload()
+                val saved = if (source == DetailSource.Bookmark) {
+                    withContext(Dispatchers.IO) { bookmarkRepository.getSavedDetails(id) }
+                } else null
+                val preview = saved?.let { Result.success(WordPreview(it)) }
+                    ?: takePrefetchedDetails(id)?.await()
+                    ?: repository.previewWord(id)
+                needsExtras = preview.getOrNull()?.complete == false
+                result = preview.map { it.page }
+            }
+        }
+
+        fun loadExtras() {
+            if (!needsExtras || extras != null) return
+            extraError = false
+            extras = viewModelScope.async {
+                repository.loadWordDetails(id).also { response ->
+                    if (response.isSuccess) {
+                        result = response
+                        needsExtras = false
+                    } else {
+                        extraError = true
                     }
-            }
-            loadingDetails = false
-        }
-    }
-
-    fun retryDetailsLoad() {
-        val item = selectedItem ?: return
-        if (detailsOpenedFromBookmarks) {
-            detailsLoadJob?.cancel()
-            details = null
-            detailsError = null
-            loadingDetails = true
-            detailsLoadJob = viewModelScope.launch {
-                val cached = withContext(Dispatchers.IO) {
-                    bookmarkRepository.getSavedDetails(item.id)
                 }
-                if (cached != null) {
-                    details = cached
-                } else {
-                    repository.loadWordDetails(item.id)
-                        .onSuccess { details = it }
-                        .onFailure {
-                            detailsError = context.getString(R.string.error_bookmark_not_available_offline)
-                        }
-                }
-                loadingDetails = false
             }
-        } else {
-            openDetailsInternal(item)
-        }
-    }
-
-    fun openBookmarkedDetailsById(id: Int) {
-        val bookmarkItem = bookmarkedItems.firstOrNull { it.id == id }?.item ?: SearchItem(id = id)
-        openBookmarkedDetails(bookmarkItem)
-    }
-
-    fun openDetailsById(id: Int) {
-        openDetails(SearchItem(id = id))
-    }
-
-    fun openOnlineGlossaryReference(id: Int) {
-        if (id <= 0) return
-        detailsLoadJob?.cancel()
-        detailsOpenedFromBookmarks = false
-        selectedItem = SearchItem(id = id)
-        details = null
-        detailsError = null
-        loadingDetails = true
-
-        detailsLoadJob = viewModelScope.launch {
-            dictionaryInstallJob?.join()
-            val result = takePrefetchedDetails(id)?.await()
-                ?: repository.loadWordDetails(id)
-            loadingDetails = false
-            result.onSuccess { details = it }
-                .onFailure { detailsError = it.message ?: context.getString(R.string.error_details_load) }
-            requestCategoriesPreload()
-        }
-    }
-
-    fun openDetailsByRelatedItem(relatedItem: RelatedWordItem) {
-        if (relatedItem.wordId > 0) {
-            openDetailsById(relatedItem.wordId)
-        } else {
-            val lookupTerm = relatedItem.text.ifBlank { relatedItem.kana }.trim()
-            if (lookupTerm.isNotEmpty()) {
-                term = lookupTerm
-                runSearchForTerm(lookupTerm)
+            viewModelScope.launch {
+                extras?.await()
+                extras = null
             }
         }
+
+        suspend fun completeDetails(): WordDetailsResponse? {
+            loadExtras()
+            return extras?.await()?.getOrNull() ?: result?.getOrNull()?.takeUnless { needsExtras }
+        }
     }
 
-    fun toggleBookmark(item: SearchItem) {
+    fun toggleBookmark(item: SearchItem, details: WordDetailsResponse? = null) {
         viewModelScope.launch {
             bookmarkMutationMutex.withLock {
                 val isBookmarked = bookmarkedIds.contains(item.id)
                 if (isBookmarked) {
                     bookmarkRepository.deleteById(item.id)
                     bookmarkedIds = bookmarkedIds - item.id
-                    bookmarkedItems.removeAll { it.id == item.id }
                 } else {
-                    val existingDetails = details?.takeIf { selectedItem?.id == item.id }
+                    val existingDetails = details?.takeIf { it.word.id == item.id }
                     val detailsResult = existingDetails?.let { Result.success(it) }
                         ?: repository.loadWordDetails(item.id)
 
                     detailsResult.onSuccess { response ->
-                        val existingCreatedAt = bookmarkedItems.firstOrNull { it.id == item.id }?.createdAt
-                            ?: java.util.Date().time
                         val word = response.word
                         val summaryFromDetails = word.meanings
                             .asSequence()
@@ -698,11 +597,6 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
 
                         bookmarkRepository.upsertWithDetails(normalizedItem, response)
                         bookmarkedIds = bookmarkedIds + normalizedItem.id
-                        bookmarkedItems.removeAll { it.id == normalizedItem.id }
-                        bookmarkedItems.add(
-                            0,
-                            BookmarkItem(item = normalizedItem, createdAt = existingCreatedAt)
-                        )
                     }.onFailure { throwable ->
                         Toast.makeText(
                             context,
@@ -734,6 +628,10 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectBookmarks(ids: Set<Int>) {
+        selectedBookmarkIds = ids
+    }
+
     fun pruneBookmarkSelection(validIds: Set<Int>) {
         selectedBookmarkIds = selectedBookmarkIds.intersect(validIds)
     }
@@ -741,10 +639,16 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteBookmarks(ids: List<Int>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            bookmarkRepository.deleteByIds(ids)
-            bookmarkedItems.removeAll { it.id in ids }
-            pendingBookmarkDeletionIds = null
-            selectedBookmarkIds = emptySet()
+            bookmarkMutationMutex.withLock {
+                database.withTransaction {
+                    ids.chunked(500).forEach { bookmarkRepository.deleteByIds(it) }
+                }
+                val deleted = ids.toHashSet()
+                bookmarkedIds = bookmarkedIds - deleted
+                pendingBookmarkDeletionIds = null
+                selectedBookmarkIds = emptySet()
+                if (bookmarkedIds.isEmpty()) updateBookmarkEditMode(false)
+            }
         }
     }
 
@@ -871,31 +775,16 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fillShuffleQueue(advanceWhenReady: Boolean) {
-        val exclude = (shuffleHistory.asSequence() + shuffleQueue.asSequence()).map { it.id }.toSet()
-        val items = loadUniqueRandomTerms(count = SHUFFLE_QUEUE_SIZE - shuffleQueue.size, exclude = exclude)
-        val known = (shuffleHistory.asSequence() + shuffleQueue.asSequence()).map { it.id }.toSet()
-        shuffleQueue.addAll(items.filterNot { it.id in known })
+        val exclude = (shuffleHistory + shuffleQueue).map { it.id }
+        val count = SHUFFLE_QUEUE_SIZE - shuffleQueue.size
+        if (count <= 0) return
+        val items = sampler.sample(count, exclude.toSet())
+        shuffleQueue.addAll(items.map { it.toBrowseSearchItem() })
         if (advanceWhenReady) {
             val next = shuffleQueue.removeFirstOrNull() ?: return
             shuffleHistory.add(next)
+            if (shuffleHistory.size > SHUFFLE_HISTORY_LIMIT) shuffleHistory.removeAt(0)
             shuffleIndex = shuffleHistory.lastIndex
-        }
-    }
-
-    private suspend fun loadUniqueRandomTerms(count: Int, exclude: Set<Int>): List<SearchItem> {
-        if (count <= 0) return emptyList()
-        return withContext(Dispatchers.IO) {
-            val dao = database.yomitanDao()
-            val picked = LinkedHashMap<Int, SearchItem>()
-            var attempts = 0
-            while (picked.size < count && attempts < count * 4) {
-                attempts++
-                val row = dao.loadRandomTerm() ?: break
-                if (row.id !in exclude && row.id !in picked) {
-                    picked[row.id] = row.toBrowseSearchItem()
-                }
-            }
-            picked.values.toList()
         }
     }
 
@@ -904,84 +793,33 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun installBundledDictionaryIfNeeded(force: Boolean = false) {
-        if (!bundledDictionaryInstaller.hasBundledDictionary() || isOfflineDataOperationActive) return
+        if (isOfflineDataOperationActive) return
         isOfflineDataOperationActive = true
         dictionaryInstallJob = viewModelScope.launch {
-            var workStarted = false
-
-            Log.i(TAG, "Starting bundled dictionary install. force=$force")
-            val result = bundledDictionaryInstaller.installIfNeeded(
-                force = force,
-                onProgress = { phase, progress ->
-                    if (!workStarted) {
-                        withContext(Dispatchers.Main.immediate) {
-                            workStarted = true
-                            isImportingOfflineData = true
-                            offlineImportError = false
-                            offlineImportStatus = null
-                            offlineImportProgress = 0f
-                            offlineIndexedCount = 0
-                            offlineImportPreview = null
-                            isLandingLoaded = false
-                        }
-                    }
-                    updateOfflineImportProgress(phase, progress)
-                },
-                onIndexing = { count, progress, preview ->
-                    viewModelScope.launch(Dispatchers.Main) {
-                        if (!isImportingOfflineData) return@launch
-                        offlineIndexedCount = maxOf(offlineIndexedCount, count)
-                        offlineImportProgress = maxOf(offlineImportProgress, progress.coerceIn(0f, 1f))
-                        if (preview != null) offlineImportPreview = preview
-                    }
+            val result = bundledDictionaryInstaller.installIfNeeded(force) { phase, progress ->
+                withContext(Dispatchers.Main.immediate) {
+                    isImportingOfflineData = true
+                    offlineImportPhase = phase
+                    offlineImportProgress = progress
                 }
-            )
-
+            }
             isOfflineDataOperationActive = false
-            result.onSuccess { installResult ->
+            isImportingOfflineData = false
+            offlineImportPhase = null
+            result.onSuccess { install ->
                 offlineImportError = false
-                if (installResult.dictionaryImported) {
-                    offlineImportStatus = null
-                    categoryNameById = emptyMap()
-                    dictionarySource = createDictionarySource()
-                    // Load the landing words first: the import list ends on them and turns into that page.
-                    loadOfflineTermCount()
-                    loadOfflinePreview()
-                    offlineIndexedCount = installResult.importedCount
-                    offlineImportProgress = 1f
-                    isImportFinishing = true
-                    delay(IMPORT_FINISH_MS)
-                } else if (force) {
-                    // At launch the count and the landing words are already being loaded.
-                    refreshOfflineTermCount()
-                    refreshOfflinePreview()
-                }
-                if (installResult.available) installBundledImagesInBackground()
+                offlineImportStatus = null
+                if (install.dictionaryImported) dictionarySource = createDictionarySource()
+                loadOfflineTermCount()
+                refreshOfflinePreview()
             }.onFailure { throwable ->
                 Log.e(TAG, "Bundled dictionary install failed", throwable)
                 offlineImportError = true
                 offlineImportStatus = throwable.toImportFailureMessage(
                     context.getString(R.string.offline_import_failure)
                 )
+                loadOfflineTermCount()
             }
-            if (workStarted) {
-                isImportingOfflineData = false
-                isImportFinishing = false
-                offlineImportPhase = null
-                offlineIndexedCount = 0
-                offlineImportPreview = null
-            }
-        }
-    }
-
-    /** Pictures come after the words, so nobody waits for them. Imports and updates wait for this job. */
-    private fun installBundledImagesInBackground() {
-        if (dictionaryImagesJob?.isActive == true) return
-        dictionaryImagesJob = viewModelScope.launch {
-            bundledDictionaryInstaller.installImagesIfNeeded()
-                .onSuccess { unpacked -> if (unpacked) Log.i(TAG, "Bundled pictures installed.") }
-                // Not shown: the words work without pictures, and the next launch tries again.
-                .onFailure { Log.w(TAG, "Bundled pictures could not be installed", it) }
         }
     }
 
@@ -1025,8 +863,6 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         isOfflineDataOperationActive = true
         dictionaryUpdateStatus = DictionaryUpdateStatus.Checking
         dictionaryUpdateJob = viewModelScope.launch {
-            // Both write to the picture folder.
-            dictionaryImagesJob?.join()
             val result = try {
                 dictionaryUpdater.checkAndApply { phase ->
                     withContext(Dispatchers.Main) {
@@ -1049,8 +885,8 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
                     dictionaryUpdateReport = update
                     categoryNameById = emptyMap()
                     refreshOfflineTermCount()
-                    refreshOfflinePreview()
                     dictionarySource = createDictionarySource()
+                    refreshOfflinePreview()
                 } else {
                     dictionaryUpdateStatus = DictionaryUpdateStatus.UpToDate
                 }
@@ -1088,9 +924,8 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settingsStore.setHasSeenIntroduction(false) }
     }
 
-    fun refreshOfflineTermCount(waitForBundledInstall: Boolean = false) {
+    fun refreshOfflineTermCount() {
         viewModelScope.launch {
-            if (waitForBundledInstall) dictionaryInstallJob?.join()
             loadOfflineTermCount()
         }
     }
@@ -1124,24 +959,18 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadOfflinePreview() {
         val (featured, picks) = withContext<Pair<SearchItem?, List<SearchItem>>>(Dispatchers.IO) {
             val dao = database.yomitanDao()
-            var minDifficulty = FEATURED_MIN_DIFFICULTY
-            var count = dao.countFeaturedTerms(minDifficulty)
-            if (count == 0) {
-                minDifficulty = 0
-                count = dao.countFeaturedTerms(minDifficulty)
-            }
-            featuredMinDifficulty = minDifficulty
-            if (count == 0) return@withContext null to emptyList()
+            val ids = sampler.featuredIds()
+            if (ids.isEmpty()) return@withContext null to emptyList()
             val now = System.currentTimeMillis()
             val localDay = (now + TimeZone.getDefault().getOffset(now)) / DAY_MILLIS
-            val offset = Math.floorMod(localDay * WORD_OF_DAY_STRIDE, count.toLong()).toInt()
-            val featured = dao.loadFeaturedTermAt(minDifficulty, offset)?.toLandingItem()?.let { item ->
+            val offset = Math.floorMod(localDay * WORD_OF_DAY_STRIDE, ids.size.toLong()).toInt()
+            val featured = dao.getByIds(listOf(ids[offset])).firstOrNull()?.toLandingItem()?.let { item ->
                 // Full writings carry the per-kanji readings used for furigana.
-                val writings = repository.loadWordDetails(item.id).getOrNull()?.word?.writings
+                val writings = repository.previewWord(item.id).getOrNull()?.page?.word?.writings
                     ?.filter { it.text.isNotBlank() }
                 if (writings.isNullOrEmpty()) item else item.copy(writings = writings)
             }
-            val picks = dao.loadRandomFeaturedTerms(minDifficulty, featured?.id ?: -1, LANDING_PICK_COUNT)
+            val picks = sampler.sample(LANDING_PICK_COUNT, setOfNotNull(featured?.id), common = true)
                 .map { it.toLandingItem() }
             featured to picks
         }
@@ -1156,8 +985,7 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     fun shuffleLandingPicks() {
         viewModelScope.launch {
             val picks = withContext(Dispatchers.IO) {
-                database.yomitanDao()
-                    .loadRandomFeaturedTerms(featuredMinDifficulty, wordOfTheDay?.id ?: -1, LANDING_PICK_COUNT)
+                sampler.sample(LANDING_PICK_COUNT, setOfNotNull(wordOfTheDay?.id), common = true)
                     .map { it.toLandingItem() }
             }
             if (picks.isNotEmpty()) {
@@ -1190,8 +1018,6 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
             offlineImportStatus = null
             offlineImportProgress = 0f
             offlineImportPhase = context.getString(R.string.offline_import_phase_prepare)
-            // Both write to the picture folder.
-            dictionaryImagesJob?.join()
 
             val result = runCatching {
                 val imported = importFromPickedArchive(uri)
@@ -1212,10 +1038,10 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
                 categoryNameById = emptyMap()
                 refreshOfflineTermCount()
                 registerInstalledDictionary(uri)
-                refreshOfflinePreview()
                 // Any PagingSource that loaded during the import may have cached an
                 // empty first page. Recreate it now that the new source is committed.
                 dictionarySource = createDictionarySource()
+                refreshOfflinePreview()
                 if (settings.value.useOfflineMode) {
                     viewModelScope.launch { ensureCategoriesPreloadedIfNeeded() }
                 }
@@ -1235,27 +1061,31 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
         installedDictionaryStore.setEnabled(dictionaryId, enabled)
         installedDictionaries = installedDictionaryStore.read()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            database.withTransaction {
                 database.yomitanDao().enableSource(sourceKey, enabled)
             }
-            invalidateSearchAndBrowsePaging()
+            dictionarySource = createDictionarySource()
+            refreshOfflineTermCount()
+            refreshOfflinePreview()
         }
     }
 
     fun deleteDictionary(dictionaryId: String) {
+        if (dictionaryId == BundledDictionaryInstaller.BUNDLED_SOURCE_LABEL) return
         val item = installedDictionaries.firstOrNull { it.id == dictionaryId } ?: return
         val sourceKey = item.sourceKey ?: sourceKeyForPickedArchive(item.fileName.orEmpty())
         installedDictionaryStore.remove(dictionaryId)
         installedDictionaries = installedDictionaryStore.read()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            database.withTransaction {
                 val dao = database.yomitanDao()
                 dao.deleteCategoryRefsForSource(sourceKey)
                 dao.deleteTermsFtsForSource(sourceKey)
                 dao.removeTermsForSource(sourceKey)
             }
-            invalidateSearchAndBrowsePaging()
+            dictionarySource = createDictionarySource()
             refreshOfflineTermCount()
+            refreshOfflinePreview()
         }
     }
 
@@ -1503,29 +1333,33 @@ class ShinjikaiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun createDictionarySource(): DictionarySource {
-        return LocalYomitanSource(database.yomitanDao())
+        return LocalYomitanSource(
+            database.yomitanDao(), readBundledDetails = pages::details,
+            readBundledWord = pages::word, resolvePictures = pictures::resolve
+        )
     }
 
-    private fun takePrefetchedDetails(id: Int): Deferred<Result<WordDetailsResponse>>? {
+    private fun takePrefetchedDetails(id: Int): Deferred<Result<WordPreview>>? {
         return synchronized(detailPrefetches) {
             detailPrefetches.remove(id)
         }
     }
 
     private fun invalidateSearchAndBrowsePaging() {
+        sampler = TermSampler(database.yomitanDao())
+        shuffleRefillJob?.cancel()
+        shuffleHistory.clear()
+        shuffleQueue.clear()
+        shuffleIndex = -1
         searchRefreshNonce.value = searchRefreshNonce.value + 1
     }
 
     private companion object {
         private const val MAX_RECENT_SEARCHES = 15
-        private const val LIVE_SEARCH_DELAY_MS = 250L
         private const val MAX_NESTED_ARCHIVE_PASSES = 3
         private const val NESTED_ARCHIVE_DIR_NAME = "__offline_import_archives__"
         private const val OFFLINE_CATEGORIES_META_KEY = "categories_json"
-        private const val FEATURED_MIN_DIFFICULTY = 4
         private const val LANDING_PICK_COUNT = 3
-        /** Time the finished import list gets to turn into the landing page. */
-        private const val IMPORT_FINISH_MS = 1_900L
         private const val SHUFFLE_QUEUE_SIZE = 12
         private const val SHUFFLE_QUEUE_LOW_WATER = 4
         private const val SHUFFLE_HISTORY_LIMIT = 300

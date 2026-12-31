@@ -1,6 +1,7 @@
 package com.shinjikai.dictionary
 
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.AbsoluteAlignment
@@ -52,6 +53,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
@@ -123,7 +128,6 @@ import com.shinjikai.dictionary.data.extractPictureDescription
 import com.shinjikai.dictionary.data.extractPictureReference
 import com.shinjikai.dictionary.data.stableContentKey
 import com.shinjikai.dictionary.ui.DetailUiState
-import com.shinjikai.dictionary.ui.ShinjikaiViewModel
 import java.text.DateFormat
 import java.util.Date
 
@@ -192,7 +196,8 @@ fun DetailScreenBody(
     context: Context,
     clipboardManager: ClipboardManager,
     focusManager: androidx.compose.ui.focus.FocusManager,
-    viewModel: ShinjikaiViewModel,
+    onRetry: () -> Unit,
+    onLoadExtras: () -> Unit,
     onOpenCategorySearch: (Int, String) -> Unit,
     onOpenGlossaryReference: (Int) -> Unit,
     onOpenRelatedWord: (RelatedWordItem) -> Unit,
@@ -227,11 +232,11 @@ fun DetailScreenBody(
                         title = stringResource(R.string.error_details_load),
                         message = error,
                         actionLabel = stringResource(R.string.detail_retry),
-                        onAction = viewModel::retryDetailsLoad
+                        onAction = onRetry
                     )
                 }
             }
-            item { Text(stringResource(R.string.detail_not_selected)) }
+            if (detailState.error == null) item { Text(stringResource(R.string.detail_not_selected)) }
         }
         return
     }
@@ -268,11 +273,16 @@ fun DetailScreenBody(
                     .sortedByDescending { it.length }
             )
         }
-        val notePrefix = stringResource(R.string.detail_note_prefix)
-        val meaningEntries = remember(details) {
-            formatDetailMeaningEntries(details)
+        val notePrefix = stringResource(R.string.detail_note_prefix).trimEnd() + " "
+        val meanings = remember(details) {
+            details?.word?.meanings.orEmpty().filter { meaning ->
+                meaning.arabic.isNotBlank() || meaning.note.isNotBlank() || !meaning.japanese.isNullOrBlank() ||
+                    meaning.pictures.isNotEmpty() || !meaning.sentenceIds.isNullOrEmpty() || meaning.related.isNotEmpty()
+            }
         }
-        val definitionContent = remember(details?.word?.meanings, notePrefix, useOfflineMode, item.meaningSummary) {
+        val definitionContent = if (meanings.isNotEmpty()) null else remember(
+            details?.word?.meanings, notePrefix, useOfflineMode, item.meaningSummary
+        ) {
             formatDefinition(
                 meanings = details?.word?.meanings,
                 notePrefix = notePrefix,
@@ -332,15 +342,10 @@ fun DetailScreenBody(
             details?.kanjis.orEmpty()
                 .filter { it.displayCharacter().isNotBlank() }
         }
-        val directMeaningExampleList = remember(meaningEntries) {
-            meaningEntries.flatMap { it.examples }
-        }
-        val examples = remember(details, directMeaningExampleList) {
-            details?.additionalExamples(directMeaningExampleList).orEmpty()
-        }
+        val examples = remember(details) { details?.additionalExamples().orEmpty() }
 
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.testTag("word_details"),
         contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -350,7 +355,7 @@ fun DetailScreenBody(
                     title = stringResource(R.string.error_details_load),
                     message = message,
                     actionLabel = stringResource(R.string.detail_retry),
-                    onAction = viewModel::retryDetailsLoad
+                    onAction = onRetry
                 )
             }
         }
@@ -402,39 +407,57 @@ fun DetailScreenBody(
             )
         }
 
-        if (meaningEntries.isNotEmpty()) {
-            item {
-                CompositionLocalProvider(LocalExampleHeadword provides exampleHeadword) {
-                MeaningEntriesCard(
-                title = stringResource(R.string.detail_definitions_title),
-                entries = meaningEntries,
-                notePrefix = notePrefix,
-                onImageClick = { zoomedPictureUrl = it },
-                onGlossaryReferenceClick = { referenceId ->
-                    focusManager.clearFocus()
-                    onOpenGlossaryReference(referenceId)
-                },
-                onExampleWordClick = { wordId ->
-                    focusManager.clearFocus()
-                    onOpenGlossaryReference(wordId)
-                },
-                onRelatedWordClick = { relatedWord ->
-                    focusManager.clearFocus()
-                    onOpenRelatedWord(relatedWord)
+        if (details != null && meanings.isNotEmpty()) {
+            item(key = "meanings-title") { MeaningHeader(meanings.size) }
+            itemsIndexed(
+                items = meanings,
+                key = { index, _ -> "meaning-${details.word.id}-$index" },
+                contentType = { _, _ -> "meaning" }
+            ) { index, meaning ->
+                if (detailState.needsExtras && error == null && !meaning.sentenceIds.isNullOrEmpty()) {
+                    LaunchedEffect(details.word.id) { onLoadExtras() }
                 }
-                )
+                val entry = remember(meaning, details.sentenceMap) { formatDetailMeaningEntry(meaning, details) }
+                CompositionLocalProvider(LocalExampleHeadword provides exampleHeadword) {
+                    MeaningEntryCard(
+                        modifier = Modifier.testTag("word_meaning_$index"),
+                        entryNumber = (index + 1).takeIf { meanings.size > 1 },
+                        entry = entry,
+                        notePrefix = notePrefix,
+                        onImageClick = { zoomedPictureUrl = it },
+                        onGlossaryReferenceClick = {
+                            focusManager.clearFocus()
+                            onOpenGlossaryReference(it)
+                        },
+                        onExampleWordClick = {
+                            focusManager.clearFocus()
+                            onOpenGlossaryReference(it)
+                        },
+                        onRelatedWordClick = {
+                            focusManager.clearFocus()
+                            onOpenRelatedWord(it)
+                        }
+                    )
                 }
             }
-        } else {
-            item {
+        } else if (definitionContent != null) {
+            item(key = "definition") {
                 DefinitionsCard(
-                title = stringResource(R.string.detail_definitions_title),
-                content = definitionContent,
-                onGlossaryReferenceClick = { referenceId ->
-                    focusManager.clearFocus()
-                    onOpenGlossaryReference(referenceId)
-                }
+                    title = stringResource(R.string.detail_definitions_title),
+                    content = definitionContent,
+                    onGlossaryReferenceClick = { referenceId ->
+                        focusManager.clearFocus()
+                        onOpenGlossaryReference(referenceId)
+                    }
                 )
+            }
+        }
+
+        // Secondary data is loaded only once the list approaches it or a visible example needs it.
+        if (detailState.needsExtras && error == null) {
+            item(key = "extras") {
+                LaunchedEffect(item.id) { onLoadExtras() }
+                androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
 
@@ -977,51 +1000,38 @@ private fun shiftGlossaryReferences(
     }
 }
 
-private fun formatDetailMeaningEntries(details: WordDetailsResponse?): List<DetailMeaningEntry> {
-    if (details == null || details.word.meanings.isEmpty()) return emptyList()
-    return details.word.meanings.mapNotNull { meaning ->
-        val definitionReferences = mutableListOf<GlossaryReference>()
-        val noteReferences = mutableListOf<GlossaryReference>()
-        val definition = stripGlossaryReferences(
-            raw = normalizeMeaningText(meaning.arabic),
-            enableGlossaryLinks = true,
-            references = definitionReferences
-        )
-        val note = stripGlossaryReferences(
-            raw = normalizeMeaningNote(meaning.note),
-            enableGlossaryLinks = true,
-            references = noteReferences
-        )
-        val references = definitionReferences + noteReferences
-        val japanese = meaning.japanese.orEmpty().trim()
-        val source = meaning.source.orEmpty().trim()
-        val pictures = extractDetailPictures(meaning.pictures)
-        val examples = details.examplesForMeaning(meaning)
-        if (
-            definition.isEmpty() &&
-            note.isEmpty() &&
-            japanese.isEmpty() &&
-            pictures.isEmpty() &&
-            examples.isEmpty()
-        ) {
-            null
-        } else {
-            DetailMeaningEntry(
-                definition = definition.ifBlank { "-" },
-                note = note,
-                definitionReferences = definitionReferences,
-                noteReferences = noteReferences,
-                japanese = japanese,
-                source = source,
-                references = references,
-                relatedGroups = meaning.related.filter { group ->
-                    group.items.any { it.text.isNotBlank() || it.kana.isNotBlank() }
-                },
-                pictures = pictures,
-                examples = examples
-            )
-        }
-    }
+private fun formatDetailMeaningEntry(meaning: Meaning, details: WordDetailsResponse): DetailMeaningEntry {
+    val definitionReferences = mutableListOf<GlossaryReference>()
+    val noteReferences = mutableListOf<GlossaryReference>()
+    val definition = stripGlossaryReferences(
+        raw = normalizeMeaningText(meaning.arabic),
+        enableGlossaryLinks = true,
+        references = definitionReferences
+    )
+    val note = stripGlossaryReferences(
+        raw = normalizeMeaningNote(meaning.note),
+        enableGlossaryLinks = true,
+        references = noteReferences
+    )
+    val references = definitionReferences + noteReferences
+    val japanese = meaning.japanese.orEmpty().trim()
+    val source = meaning.source.orEmpty().trim()
+    val pictures = extractDetailPictures(meaning.pictures)
+    val examples = details.examplesForMeaning(meaning)
+    return DetailMeaningEntry(
+        definition = definition.ifBlank { "-" },
+        note = note,
+        definitionReferences = definitionReferences,
+        noteReferences = noteReferences,
+        japanese = japanese,
+        source = source,
+        references = references,
+        relatedGroups = meaning.related.filter { group ->
+            group.items.any { it.text.isNotBlank() || it.kana.isNotBlank() }
+        },
+        pictures = pictures,
+        examples = examples
+    )
 }
 
 private fun normalizeApiImageUrl(raw: String): String? {
@@ -1199,32 +1209,37 @@ private fun DetailWordHeaderCard(
                         onCategoryClick = onCategoryClick
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DetailActionButton(
-                        text = pronounceLabel,
-                        iconRes = R.drawable.ic_detail_speaker,
-                        onClick = onSpeakKana,
-                        primary = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    DetailActionButton(
-                        text = stringResource(if (actions.isBookmarked) R.string.detail_saved else R.string.detail_save),
-                        iconRes = if (actions.isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
-                        onClick = actions.onToggleBookmark,
-                        active = actions.isBookmarked,
-                        modifier = Modifier.weight(1f)
-                    )
-                    DetailActionButton(
-                        text = stringResource(if (actions.isAddedToAnki) R.string.detail_anki_added else R.string.detail_anki_short),
-                        iconRes = R.drawable.ic_anki,
-                        onClick = actions.onAddToAnki,
-                        active = actions.isAddedToAnki,
-                        enabled = !actions.isAddingToAnki,
-                        modifier = Modifier.weight(1f)
-                    )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val requiredWidth = 148.dp + with(androidx.compose.ui.platform.LocalDensity.current) { 132.sp.toDp() }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        maxItemsInEachRow = if (maxWidth < requiredWidth) 1 else 3,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DetailActionButton(
+                            text = pronounceLabel,
+                            iconRes = R.drawable.ic_detail_speaker,
+                            onClick = onSpeakKana,
+                            primary = true,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                        DetailActionButton(
+                            text = stringResource(if (actions.isBookmarked) R.string.detail_saved else R.string.detail_save),
+                            iconRes = if (actions.isBookmarked) R.drawable.ic_nav_bookmarks_filled else R.drawable.ic_nav_bookmarks,
+                            onClick = actions.onToggleBookmark,
+                            active = actions.isBookmarked,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DetailActionButton(
+                            text = stringResource(if (actions.isAddedToAnki) R.string.detail_anki_added else R.string.detail_anki_short),
+                            iconRes = R.drawable.ic_anki,
+                            onClick = actions.onAddToAnki,
+                            active = actions.isAddedToAnki,
+                            enabled = !actions.isAddingToAnki,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -1739,57 +1754,23 @@ private fun buildAnkiNoteContent(
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun MeaningEntriesCard(
-    title: String,
-    entries: List<DetailMeaningEntry>,
-    notePrefix: String,
-    onImageClick: (String) -> Unit,
-    onGlossaryReferenceClick: (Int) -> Unit,
-    onExampleWordClick: (Int) -> Unit,
-    onRelatedWordClick: (RelatedWordItem) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    DetailSectionSurface {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant
-                )
-                if (entries.size > 1) {
-                    Text(
-                        text = arabicPluralStringResource(R.plurals.detail_meanings_count, entries.size),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            }
-            entries.forEachIndexed { index, entry ->
-                MeaningEntryCard(
-                    // A lone meaning needs no number.
-                    entryNumber = if (entries.size > 1) index + 1 else null,
-                    entry = entry,
-                    notePrefix = notePrefix,
-                    onImageClick = onImageClick,
-                    onGlossaryReferenceClick = onGlossaryReferenceClick,
-                    onExampleWordClick = onExampleWordClick,
-                    onRelatedWordClick = onRelatedWordClick
-                )
-            }
+private fun MeaningHeader(count: Int) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            stringResource(R.string.detail_definitions_title),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium
+        )
+        if (count > 1) {
+            Text(
+                text = arabicPluralStringResource(R.plurals.detail_meanings_count, count),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -1822,6 +1803,7 @@ internal fun toKanjiNumeral(number: Int): String {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun MeaningEntryCard(
+    modifier: Modifier,
     entryNumber: Int?,
     entry: DetailMeaningEntry,
     notePrefix: String,
@@ -1832,7 +1814,7 @@ private fun MeaningEntryCard(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = MeaningTileShape,
         color = colors.surfaceContainerHigh
     ) {
@@ -2108,19 +2090,19 @@ private fun PictureCard(picture: DetailPicture, onClick: () -> Unit) {
         shape = DetailTileShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.size(width = 240.dp, height = if (picture.description.isBlank()) 170.dp else 214.dp)
+        modifier = Modifier.width(240.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AsyncImage(
                 model = picture.url,
-                contentDescription = null,
+                contentDescription = if (picture.description.isEmpty()) stringResource(R.string.detail_pictures_title) else null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .aspectRatio(1.5f)
                     .clip(RoundedCornerShape(14.dp))
             )
             if (picture.description.isNotBlank()) {
@@ -2129,9 +2111,7 @@ private fun PictureCard(picture: DetailPicture, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Rtl),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Right,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    textAlign = TextAlign.Right
                 )
             }
         }
@@ -2160,32 +2140,40 @@ private fun KanjiInformationSection(
             KanjiDetailPanel(item = items.first(), showGlyph = true)
         } else {
             var selectedIndex by rememberSaveable(items) { mutableStateOf(0) }
-            val columns = items.size.coerceAtMost(KANJI_STRIP_MAX_COLUMNS)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Left-to-right so the tiles follow the order of the kanji in the word.
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Column(
-                        modifier = Modifier.selectableGroup(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items.indices.chunked(columns).forEach { rowIndices ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowIndices.forEach { index ->
-                                    KanjiStripTile(
-                                        item = items[index],
-                                        selected = index == selectedIndex,
-                                        onClick = { selectedIndex = index },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(columns - rowIndices.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val gap = 8.dp
+                        val labelSize = MaterialTheme.typography.labelMedium.fontSize
+                        val tileWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+                            (labelSize.toDp() * 4 + 8.dp).coerceAtLeast(48.dp)
+                        }
+                        val columns = ((maxWidth + gap) / (tileWidth + gap)).toInt()
+                            .coerceIn(1, minOf(items.size, KANJI_STRIP_MAX_COLUMNS))
+                        Column(
+                            modifier = Modifier.selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(gap)
+                        ) {
+                            items.indices.chunked(columns).forEach { rowIndices ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(gap)
+                                ) {
+                                    rowIndices.forEach { index ->
+                                        KanjiStripTile(
+                                            item = items[index],
+                                            selected = index == selectedIndex,
+                                            onClick = { selectedIndex = index },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(columns - rowIndices.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -2386,11 +2374,15 @@ private fun ZoomableImageDialog(
                             .pointerInput(imageUrl) {
                                 detectTransformGestures { centroid, pan, zoom, _ ->
                                     val newScale = (scale * zoom).coerceIn(1f, 4f)
-                                    if (newScale == 1f) {
-                                        offset = Offset.Zero
-                                    } else {
-                                        offset += pan
-                                    }
+                                    // Keep the gesture focal point anchored and the viewport covered.
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val focal = centroid - center
+                                    val moved = focal + (offset - focal) * (newScale / scale) + pan
+                                    val bounds = center * (newScale - 1f)
+                                    offset = Offset(
+                                        moved.x.coerceIn(-bounds.x, bounds.x),
+                                        moved.y.coerceIn(-bounds.y, bounds.y)
+                                    )
                                     scale = newScale
                                 }
                             }

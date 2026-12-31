@@ -108,7 +108,67 @@ class LocalYomitanSourceTest {
         assertTrue(dao.ftsQueries.any { it.contains("たべる*") })
     }
 
+    @Test
+    fun `exact match survives the prefix cap and the next page reuses ranking`() = runTest {
+        val dao = FakeYomitanDao().apply {
+            ftsResults = (1..165).map { term(it, "猫$it", glossary = "قط") }
+            exact = listOf(term(10000, "猫", glossary = "قط"))
+        }
+        val source = LocalYomitanSource(dao)
+        assertEquals(10000, source.exactMatches("猫").single().id)
+        val first = source.searchWords("猫", 0).getOrThrow()
+        val second = source.searchWords("猫", 1).getOrThrow()
+        assertEquals(10000, first.items.first().id)
+        assertEquals(166, second.totalCount)
+        assertEquals(160, (first.items + second.items).map { it.id }.toSet().size)
+        assertEquals(1, dao.ftsQueries.size)
+        assertEquals(1, dao.exactLookups)
+    }
+
+    @Test
+    fun `Arabic pages reuse both FTS queries until the search changes`() = runTest {
+        val dao = FakeYomitanDao().apply {
+            glossaryFtsResults = (1..120).map { arabicTerm(it, "語$it", "كتاب") }
+        }
+        val source = LocalYomitanSource(dao)
+        assertEquals(80, source.searchWords("كتاب", 0).getOrThrow().items.size)
+        assertEquals(40, source.searchWords("كتاب", 1).getOrThrow().items.size)
+        assertEquals(2, dao.glossaryFtsQueries.size)
+        source.searchWords("باب", 0).getOrThrow()
+        assertEquals(4, dao.glossaryFtsQueries.size)
+    }
+
+    @Test
+    fun `category sort and count are cached and SQL return order does not change paging`() = runTest {
+        val dao = FakeYomitanDao().apply { categoryOrder = (1..90).reversed().toList().toIntArray() }
+        val source = LocalYomitanSource(dao)
+        val first = source.loadCategory(9, 0, CategorySort.Commonness).getOrThrow().members
+        val second = source.loadCategory(9, 1, CategorySort.Commonness).getOrThrow().members
+        assertEquals((90 downTo 1).toList(), (first.items + second.items).map { it.id })
+        assertEquals(90, first.totalCount)
+        assertEquals(1, dao.categoryLoads)
+        assertEquals(1, source.loadCategory(9, 0, CategorySort.Kana).getOrThrow().members.items.first().id)
+        assertEquals(2, dao.categoryLoads)
+        assertTrue(source.loadCategory(9, 2, CategorySort.Kana).getOrThrow().members.items.isEmpty())
+    }
+
+    @Test
+    fun `random picks handle imported IDs and short dictionaries without another scan`() = runTest {
+        val dao = FakeYomitanDao().apply { categoryOrder = intArrayOf(-5, -1, 1, 7, 11) }
+        val sampler = TermSampler(dao)
+        assertEquals(setOf(-1, 1, 11), sampler.sample(10, setOf(-5, 7)).map { it.id }.toSet())
+        assertEquals(4, sampler.sample(4, emptySet()).map { it.id }.distinct().size)
+        assertEquals(1, dao.eligibleLoads)
+        assertTrue(intArrayOf(1, 2).sampleIds(4, setOf(1, 2)).isEmpty())
+        assertTrue(intArrayOf().sampleIds(3, emptySet()).isEmpty())
+    }
+
     private class FakeYomitanDao : YomitanDao {
+        var categoryOrder = intArrayOf()
+        var exact = emptyList<YomitanTermListRow>()
+        var exactLookups = 0
+        var categoryLoads = 0
+        var eligibleLoads = 0
         var ftsResults: List<YomitanTermListRow> = emptyList()
         var glossaryFtsResults: List<YomitanArabicSearchRow> = emptyList()
         var directSearchResults: List<YomitanTermListRow> = emptyList()
@@ -139,7 +199,8 @@ class LocalYomitanSourceTest {
 
         override suspend fun getById(id: Int): YomitanTermEntity? = null
 
-        override suspend fun getByIds(ids: List<Int>): List<YomitanTermListRow> = emptyList()
+        override suspend fun getByIds(ids: List<Int>): List<YomitanTermListRow> =
+            ids.sorted().map { term(it, "語$it", glossary = "test") }
 
         override suspend fun loadAllTerms(): List<YomitanTermEntity> = emptyList()
 
@@ -149,13 +210,12 @@ class LocalYomitanSourceTest {
             lastId: Int,
             limit: Int
         ): List<YomitanTermListRow> = directSearchResults
-            .sortedWith(compareBy<YomitanTermListRow>({ it.reading }, { it.expression }, { it.id }))
+            .sortedWith(compareBy({ browseSortKey(it.reading, it.expression) }, { it.expression }, { it.id }))
             .dropWhile { row ->
-                lastReading != null && (
-                    row.reading < lastReading ||
-                        (row.reading == lastReading && row.expression < lastExpression.orEmpty()) ||
-                        (row.reading == lastReading && row.expression == lastExpression && row.id <= (lastId ?: 0))
-                    )
+                val key = browseSortKey(row.reading, row.expression)
+                key < lastSortKey ||
+                    (key == lastSortKey && row.expression < lastExpression) ||
+                    (key == lastSortKey && row.expression == lastExpression && row.id <= lastId)
             }
             .take(limit)
 
@@ -169,15 +229,27 @@ class LocalYomitanSourceTest {
 
         override suspend fun deleteTermsForSource(source: String) = Unit
 
+        override suspend fun existingTermIds(ids: List<Int>): List<Int> = emptyList()
+        override suspend fun existingTermIdsForSource(ids: List<Int>, source: String): List<Int> = emptyList()
+        override suspend fun deleteCategoryRefsForTerms(ids: List<Int>) = Unit
+        override suspend fun deleteTermsFtsByIds(ids: List<Int>) = Unit
+        override suspend fun deleteTermsByIds(ids: List<Int>) = Unit
+
         override suspend fun nextNegativeTermId(): Int = -1
 
         override suspend fun setSourceEnabled(source: String, enabled: Boolean) = Unit
 
         override suspend fun countCategoryRefs(): Int = 0
 
-        override suspend fun loadCategoryTermsPaged(categoryId: Int, sortByKana: Boolean, limit: Int, offset: Int): List<YomitanTermListRow> = emptyList()
+        override suspend fun categoryIds(categoryId: Int, sortByKana: Boolean): IntArray {
+            categoryLoads++
+            return if (sortByKana) categoryOrder.reversedArray() else categoryOrder
+        }
 
-        override suspend fun countCategoryTerms(categoryId: Int): Int = 0
+        override suspend fun exactMatches(candidates: List<String>): List<YomitanTermListRow> {
+            exactLookups++
+            return exact
+        }
 
         override suspend fun upsertAll(items: List<YomitanTermEntity>) = Unit
 
@@ -199,17 +271,10 @@ class LocalYomitanSourceTest {
 
         override suspend fun loadPreviewTerms(limit: Int): List<YomitanTermListRow> = emptyList()
 
-        override suspend fun countFeaturedTerms(minDifficulty: Int): Int = 0
-
-        override suspend fun loadFeaturedTermAt(minDifficulty: Int, offset: Int): YomitanTermListRow? = null
-
-        override suspend fun loadRandomFeaturedTerms(
-            minDifficulty: Int,
-            excludeId: Int,
-            limit: Int
-        ): List<YomitanTermListRow> = emptyList()
-
-        override suspend fun loadRandomTerm(): YomitanTermListRow? = directSearchResults.firstOrNull()
+        override suspend fun eligibleIds(minimum: Int): IntArray {
+            eligibleLoads++
+            return categoryOrder
+        }
 
         override suspend fun upsertMeta(meta: YomitanMetaEntity) = Unit
 

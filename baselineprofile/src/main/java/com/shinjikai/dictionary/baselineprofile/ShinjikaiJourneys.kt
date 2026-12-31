@@ -9,7 +9,12 @@ internal const val TargetPackage = "com.shinjikai.dictionary"
 
 internal fun MacrobenchmarkScope.dismissIntroductionIfVisible() {
     val skipLabel = targetString("intro_action_skip")
-    device.wait(Until.findObject(By.text(skipLabel)), 1_000)?.click()
+    // Skipping jumps to the last introduction page. The start button closes it.
+    device.wait(Until.findObject(By.text(skipLabel)), 2_000)?.let { skip ->
+        skip.click()
+        val start = By.text(targetString("intro_action_start"))
+        checkNotNull(device.wait(Until.findObject(start), 3_000)).click()
+    }
     device.waitForIdle()
 }
 
@@ -22,8 +27,7 @@ internal fun MacrobenchmarkScope.openPrimaryTabs() {
         "nav_search"
     ).forEach { resourceName ->
         val label = targetString(resourceName)
-        val tab = device.wait(Until.findObject(By.text(label)), 2_000)
-            ?: device.wait(Until.findObject(By.desc(label)), 1_000)
+        val tab = device.wait(Until.findObject(By.desc(label)), 3_000)
             ?: error("Bottom tab not found: $label")
         tab.click()
         device.waitForIdle()
@@ -36,4 +40,28 @@ private fun targetString(resourceName: String): String {
     val resourceId = targetContext.resources.getIdentifier(resourceName, "string", TargetPackage)
     check(resourceId != 0) { "String resource not found: $resourceName" }
     return targetContext.getString(resourceId)
+}
+
+internal fun MacrobenchmarkScope.searchAndReadWord() {
+    val field = checkNotNull(device.wait(Until.findObject(By.res("dictionary_search")), 10_000))
+    field.click()
+    field.text = "猫"
+    device.pressEnter()
+    // Include the first Room database open on fresh installs.
+    checkNotNull(device.wait(Until.findObject(By.res("search_result_0")), 30_000)).click()
+    checkNotNull(device.wait(Until.findObject(By.res("word_details")), 10_000))
+    // The first meaning can start below the fold on compact displays.
+    val meaning = By.res("word_meaning_0")
+    var scrolls = 0
+    while (!device.hasObject(meaning) && scrolls++ < 5) {
+        device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+            device.displayWidth / 2, device.displayHeight / 2, 25)
+        device.waitForIdle()
+    }
+    check(device.hasObject(meaning))
+    device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+        device.displayWidth / 2, device.displayHeight / 4, 20)
+    device.waitForIdle()
+    device.pressBack()
+    checkNotNull(device.wait(Until.findObject(By.res("dictionary_search")), 5_000))
 }

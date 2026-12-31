@@ -30,5 +30,6 @@ class BaselineProfileGenerator {
         startActivityAndWait()
         dismissIntroductionIfVisible()
         openPrimaryTabs()
+        searchAndReadWord()
     }
 }

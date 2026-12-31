@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -75,7 +78,8 @@ fun ShinjikaiDialog(
             shadowElevation = 12.dp
         ) {
             Column(
-                modifier = Modifier.padding(start = 20.dp, top = 24.dp, end = 20.dp, bottom = 20.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, top = 24.dp, end = 20.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -130,7 +134,7 @@ fun ShinjikaiDialog(
                     enabled = confirmEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .heightIn(min = 52.dp),
                     shape = ShinjikaiUi.PillShape,
                     colors = if (destructive) {
                         ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
@@ -156,7 +160,7 @@ fun ShinjikaiDialog(
                     onClick = onDismissRequest,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .heightIn(min = 52.dp),
                     shape = ShinjikaiUi.PillShape,
                     border = BorderStroke(1.dp, colors.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface)

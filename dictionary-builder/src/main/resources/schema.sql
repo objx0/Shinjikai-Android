@@ -1,0 +1,12 @@
+PRAGMA user_version = 16;
+CREATE TABLE IF NOT EXISTS `bookmarks` (`id` INTEGER NOT NULL, `primaryWriting` TEXT NOT NULL, `kana` TEXT NOT NULL, `meaningSummary` TEXT NOT NULL, `detailsJson` TEXT, `detailsSavedAt` INTEGER, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`));
+CREATE TABLE IF NOT EXISTS `yomitan_terms` (`id` INTEGER NOT NULL, `expression` TEXT NOT NULL, `reading` TEXT NOT NULL, `glossary` TEXT NOT NULL, `difficulty` INTEGER NOT NULL, `note` TEXT NOT NULL, `source` TEXT NOT NULL, `enabled` INTEGER NOT NULL, `detailsJson` TEXT, `jlpt` INTEGER NOT NULL, `searchText` TEXT NOT NULL, `sortKey` TEXT NOT NULL, PRIMARY KEY(`id`));
+CREATE INDEX IF NOT EXISTS `index_yomitan_terms_expression` ON `yomitan_terms` (`expression`);
+CREATE INDEX IF NOT EXISTS `index_yomitan_terms_reading` ON `yomitan_terms` (`reading`);
+CREATE TABLE IF NOT EXISTS `yomitan_headwords` (`termId` INTEGER NOT NULL, `sortKey` TEXT NOT NULL, `expression` TEXT NOT NULL, `reading` TEXT NOT NULL, `difficulty` INTEGER NOT NULL, `source` TEXT NOT NULL, `enabled` INTEGER NOT NULL, PRIMARY KEY(`termId`));
+CREATE INDEX IF NOT EXISTS `index_yomitan_headwords_browse` ON `yomitan_headwords` (`sortKey`, `expression`, `termId`);
+CREATE VIRTUAL TABLE IF NOT EXISTS `yomitan_terms_fts` USING FTS4(`expression` TEXT NOT NULL, `reading` TEXT NOT NULL, `glossary` TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS `yomitan_meta` (`key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`key`));
+CREATE TABLE IF NOT EXISTS `yomitan_term_categories` (`termId` INTEGER NOT NULL, `categoryId` INTEGER NOT NULL, PRIMARY KEY(`termId`, `categoryId`));
+CREATE INDEX IF NOT EXISTS `index_yomitan_term_categories_categoryId` ON `yomitan_term_categories` (`categoryId`);
+CREATE INDEX IF NOT EXISTS `index_yomitan_term_categories_termId` ON `yomitan_term_categories` (`termId`);
