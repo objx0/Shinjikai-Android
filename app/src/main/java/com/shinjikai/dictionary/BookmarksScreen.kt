@@ -76,9 +76,7 @@ fun BookmarksScreenContent(
     val timeFormatter = remember(locale) {
         SimpleDateFormat("HH:mm", locale)
     }
-    val allIds = remember(uiState.items) {
-        uiState.items.mapTo(linkedSetOf()) { it.id }
-    }
+    val allIds = uiState.ids
 
     LaunchedEffect(uiState.isEditMode, allIds) {
         viewModel.pruneBookmarkSelection(if (uiState.isEditMode) allIds else emptySet())
@@ -231,7 +229,7 @@ fun BookmarksScreenContent(
             val idsList = ids.toList()
             val label = if (idsList.size == 1) {
                 val firstId = idsList.first()
-                val target = uiState.items.firstOrNull { it.id == firstId }?.item
+                val target = bookmarks.itemSnapshotList.items.firstOrNull { it.id == firstId }?.item
                 (target?.primaryWriting ?: "").ifBlank {
                     (target?.kana ?: "").ifBlank { fallbackBookmarkLabel.format(firstId) }
                 }

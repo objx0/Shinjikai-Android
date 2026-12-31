@@ -164,9 +164,9 @@ class LocalYomitanSourceDeinflectionTest {
 
         override suspend fun countCategoryRefs(): Int = 0
 
-        override suspend fun loadCategoryTermsPaged(categoryId: Int, sortByKana: Boolean, limit: Int, offset: Int): List<YomitanTermListRow> = emptyList()
+        override suspend fun categoryIds(categoryId: Int, sortByKana: Boolean) = intArrayOf()
 
-        override suspend fun countCategoryTerms(categoryId: Int): Int = 0
+        override suspend fun exactMatches(candidates: List<String>): List<YomitanTermListRow> = emptyList()
 
         override suspend fun upsertAll(items: List<YomitanTermEntity>) = Unit
 
@@ -188,17 +188,7 @@ class LocalYomitanSourceDeinflectionTest {
 
         override suspend fun loadPreviewTerms(limit: Int): List<YomitanTermListRow> = emptyList()
 
-        override suspend fun countFeaturedTerms(minDifficulty: Int): Int = 0
-
-        override suspend fun loadFeaturedTermAt(minDifficulty: Int, offset: Int): YomitanTermListRow? = null
-
-        override suspend fun loadRandomFeaturedTerms(
-            minDifficulty: Int,
-            excludeId: Int,
-            limit: Int
-        ): List<YomitanTermListRow> = emptyList()
-
-        override suspend fun loadRandomTerms(excluded: List<Int>, limit: Int): List<YomitanTermListRow> = emptyList()
+        override suspend fun eligibleIds(minimum: Int) = intArrayOf()
 
         override suspend fun upsertMeta(meta: YomitanMetaEntity) = Unit
 

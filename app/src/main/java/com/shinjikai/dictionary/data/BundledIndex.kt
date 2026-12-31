@@ -17,43 +17,69 @@ import org.tukaani.xz.XZInputStream
 internal fun Context.openBundledIndex(): InputStream =
     GZIPInputStream(assets.open(BUNDLE_INDEX_PATH), 128 * 1024).buffered(128 * 1024)
 
-private val bundleGson = Gson()
+/** Cache individual decompressed groups across words. The bound includes two bytes per char. */
+internal class BundledDetailReader(private val open: (String) -> InputStream) {
+    private val gson = Gson()
+    private val groups = LinkedHashMap<String, String>(32, .75f, true)
+    private var cachedChars = 0
 
-// Read each touched group once, parsing only the records needed by this page.
-private inline fun <reified T> Context.readParts(part: BundlePart, keys: List<Int>): Map<Int, T> {
-    val result = HashMap<Int, T>(keys.size)
-    for ((path, group) in keys.groupBy(part::path)) {
-        val needed = group.toMutableSet()
-        val stream = XZInputStream(assets.open(path).buffered(), BasicArrayCache.getInstance())
-        stream.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                val tab = line.indexOf('\t')
-                val key = line.substring(0, tab).toInt()
-                if (needed.remove(key)) {
-                    result[key] = bundleGson.fromJson(line.substring(tab + 1), T::class.java)
-                    if (needed.isEmpty()) break
+    private fun group(path: String): String {
+        synchronized(groups) { groups[path]?.let { return it } }
+        val data = open(path).buffered().use { input ->
+            XZInputStream(input, BasicArrayCache.getInstance()).bufferedReader().use { "\n" + it.readText() }
+        }
+        synchronized(groups) {
+            groups[path]?.let { return it }
+            if (data.length <= MAX_CHARS) {
+                val iterator = groups.entries.iterator()
+                while (cachedChars + data.length > MAX_CHARS && iterator.hasNext()) {
+                    cachedChars -= iterator.next().value.length
+                    iterator.remove()
                 }
+                groups[path] = data
+                cachedChars += data.length
             }
         }
-        check(needed.isEmpty()) { "Missing dictionary references in $path" }
+        return data
     }
-    return result
-}
 
-/** The full pages stay compressed in the APK and load on the detail loader's IO dispatcher. */
-internal fun Context.readBundledDetails(id: Int): WordDetailsResponse {
-    val page = readParts<BundledPage>(BundlePart.Pages, listOf(id)).getValue(id)
-    val words = readParts<WordRef>(BundlePart.Words, page.similar + page.homophones)
-    val sentences = readParts<SentenceExample>(BundlePart.Sentences, page.examples + page.sentences.values)
-    val kanjis = readParts<KanjiInfo>(BundlePart.Kanjis, page.kanjis)
-    return WordDetailsResponse(
-        word = page.word,
-        similarWords = page.similar.map(words::getValue),
-        sentenceSearch = page.examples.map(sentences::getValue),
-        sentenceMap = page.sentences.mapValues { sentences.getValue(it.value) },
-        homophones = page.homophones.map(words::getValue),
-        kanjis = page.kanjis.map(kanjis::getValue)
-    )
+    private inline fun <reified T> readParts(part: BundlePart, keys: List<Int>): Map<Int, T> {
+        val result = HashMap<Int, T>(keys.size)
+        for ((path, ids) in keys.distinct().groupBy(part::path)) {
+            val content = group(path)
+            for (key in ids) {
+                val prefix = "\n$key\t"
+                val offset = content.indexOf(prefix)
+                check(offset >= 0) { "Missing reference $key in $path" }
+                val start = offset + prefix.length
+                result[key] = gson.fromJson(content.substring(start, content.indexOf('\n', start)), T::class.java)
+            }
+        }
+        return result
+    }
+
+    private fun page(id: Int) = readParts<BundledPage>(BundlePart.Pages, listOf(id)).getValue(id)
+
+    fun word(id: Int): WordDetailsWord = page(id).word
+
+    fun details(id: Int): WordDetailsResponse {
+        val page = page(id)
+        val words = readParts<WordRef>(BundlePart.Words, page.similar + page.homophones)
+        val sentences = readParts<SentenceExample>(BundlePart.Sentences, page.examples + page.sentences.values)
+        val kanjis = readParts<KanjiInfo>(BundlePart.Kanjis, page.kanjis)
+        return WordDetailsResponse(
+            word = page.word,
+            similarWords = page.similar.map(words::getValue),
+            sentenceSearch = page.examples.map(sentences::getValue),
+            sentenceMap = page.sentences.mapValues { sentences.getValue(it.value) },
+            homophones = page.homophones.map(words::getValue),
+            kanjis = page.kanjis.map(kanjis::getValue)
+        )
+    }
+
+    private companion object {
+        const val MAX_CHARS = 2 * 1024 * 1024
+    }
 }
 
 /**

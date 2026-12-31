@@ -2,7 +2,9 @@
 
 package com.shinjikai.dictionary
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,8 +45,22 @@ internal fun PrimaryTabsPager(
     LaunchedEffect(current) {
         if (current != Screen.Search) focus.clearFocus()
     }
-    BackHandler(enabled = !isLocked && current != Screen.Search) {
-        scope.launch { pager.animateScrollToPage(home) }
+    PredictiveBackHandler(enabled = !isLocked && pager.settledPage != home) { events ->
+        val origin = pager.settledPage
+        try {
+            // Pager scrolling is in logical page order, so this also follows RTL swipes.
+            pager.scroll {
+                events.collect { event ->
+                    val distance = pager.layoutInfo.pageSize + pager.layoutInfo.pageSpacing
+                    val target = origin + (home - origin) * event.progress
+                    scrollBy((target - pager.currentPage - pager.currentPageOffsetFraction) * distance)
+                }
+            }
+            pager.animateScrollToPage(home, animationSpec = tween(200))
+        } catch (cancelled: CancellationException) {
+            scope.launch { pager.animateScrollToPage(origin, animationSpec = tween(180)) }
+            throw cancelled
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -67,7 +83,7 @@ internal fun PrimaryTabsPager(
                         onFocusSearchField()
                     } else {
                         focus.clearFocus()
-                        scope.launch { pager.animateScrollToPage(tabs.indexOf(screen)) }
+                        scope.launch { pager.animateScrollToPage(tabs.indexOf(screen), animationSpec = tween(240)) }
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)

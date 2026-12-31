@@ -79,6 +79,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -121,6 +122,7 @@ fun SearchScreenContent(
     val refreshState = lazyResults.loadState.refresh
     val hasActiveSearch = uiState.resultMode != ResultMode.None
     val isRefreshing = hasActiveSearch && refreshState is LoadState.Loading
+    val preview = uiState.exactPreview.takeIf { isRefreshing && it.isNotEmpty() }
     val refreshError = (refreshState as? LoadState.Error)?.error?.message?.takeIf { hasActiveSearch }
     // Also while typing something not searchable yet ("f"), so the page is never empty.
     val showLanding = !hasActiveSearch
@@ -201,13 +203,6 @@ fun SearchScreenContent(
                         label = uiState.activeCategoryName,
                         onClear = { viewModel.clearCategorySearch() }
                     )
-                }
-
-                // While typing, the previous results stay until the new ones replace them.
-                if (isRefreshing && lazyResults.itemCount == 0) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
                 }
 
                 if (hasActiveSearch && refreshState is LoadState.Error) {
@@ -363,27 +358,25 @@ fun SearchScreenContent(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (lazyResults.itemCount > 0) {
-                                    item(key = "results-label") {
-                                        SearchResultsHeader(
-                                            count = searchTotalCount ?: lazyResults.itemCount
-                                        )
-                                    }
+                                // A fixed header slot keeps the first exact match in place as ranking finishes.
+                                item(key = "results-label") {
+                                    SearchResultsHeader(if (isRefreshing) null else searchTotalCount)
                                 }
                                 items(
-                                    count = lazyResults.itemCount,
-                                    key = { index -> lazyResults.peek(index)?.id ?: "result-$index" },
+                                    count = preview?.size ?: lazyResults.itemCount,
+                                    key = { index ->
+                                        preview?.get(index)?.id ?: lazyResults.peek(index)?.id ?: "result-$index"
+                                    },
                                     contentType = { "dictionary-entry" }
                                 ) { index ->
-                                    val item = lazyResults[index] ?: return@items
+                                    val item = preview?.get(index) ?: lazyResults[index] ?: return@items
                                     DictionaryEntryCard(
                                         item = item,
                                         onClick = {
                                             viewModel.rememberOpenedSearch()
                                             onOpenDetails(item)
                                         },
-                                        modifier = Modifier
-                                            .fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().testTag("search_result_$index"),
                                         previewMaxLines = if (uiState.activeCategoryId != null) 1 else 2,
                                         highlighted = index == 0 &&
                                             uiState.activeCategoryId == null &&
@@ -391,7 +384,7 @@ fun SearchScreenContent(
                                     )
                                 }
 
-                                if (lazyResults.loadState.append is LoadState.Loading) {
+                                if (preview == null && lazyResults.loadState.append is LoadState.Loading) {
                                     item(key = "append-loading") {
                                         Box(
                                             modifier = Modifier
@@ -514,6 +507,7 @@ private fun SearchTopDock(
         onValueChange = onTermChange,
         modifier = modifier
             .fillMaxWidth()
+            .testTag("dictionary_search")
             .focusRequester(focusRequester),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -628,24 +622,25 @@ private fun SearchSectionLabel(text: String) {
 }
 
 @Composable
-private fun SearchResultsHeader(count: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SearchSectionLabel(text = stringResource(R.string.search_results_title))
-        Spacer(modifier = Modifier.weight(1f))
-        AnimatedContent(
-            targetState = count,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-            label = "searchResultsCount"
-        ) { value ->
+private fun SearchResultsHeader(count: Int?) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 36.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.weight(1f)) {
+                SearchSectionLabel(text = stringResource(R.string.search_results_title))
+            }
+            // Measure the same text slot even while waiting for the final count.
             Text(
-                text = arabicPluralStringResource(R.plurals.search_results_count, value),
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                text = if (count == null) " " else arabicPluralStringResource(R.plurals.search_results_count, count),
+                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
+        }
+        if (count == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(2.dp))
         }
     }
 }

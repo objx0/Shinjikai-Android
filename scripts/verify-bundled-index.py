@@ -8,6 +8,7 @@ import json
 import lzma
 import shutil
 import sqlite3
+import tarfile
 import tempfile
 import zipfile
 from contextlib import closing
@@ -81,7 +82,37 @@ def verify_feed():
     print(f"Verified the update and its {len(files) - 1} images", flush=True)
 
 
+def verify_pictures(apk):
+    """Reassemble the original split stream and check every name, including aliases."""
+    if any(name.startswith(PREFIX + "yomitan_images.part") for name in apk.namelist()):
+        raise ValueError("The image archive was also packaged")
+    aliases = dict(line.split("\t") for line in apk.read(PREFIX + "pictures.tsv").decode().splitlines())
+    stored = {name.removeprefix(PREFIX + "pictures/") for name in apk.namelist()
+              if name.startswith(PREFIX + "pictures/") and not name.endswith("/")}
+    if not stored or set(aliases.values()) != stored:
+        raise ValueError("Missing or unreferenced pictures in APK")
+    parts = sorted(RAW.parent.glob("yomitan_images.part*.tar.xz"))
+    seen = set()
+    with tempfile.TemporaryFile() as archive:
+        for chunk in parts:
+            with chunk.open("rb") as source:
+                shutil.copyfileobj(source, archive)
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r|xz", bufsize=256 * 1024) as tar:
+            for item in tar:
+                if not item.isfile():
+                    continue
+                name = Path(item.name).name
+                if name in seen or apk.read(PREFIX + "pictures/" + aliases[name]) != tar.extractfile(item).read():
+                    raise ValueError(f"Missing or changed image {name}")
+                seen.add(name)
+    if seen != aliases.keys():
+        raise ValueError("Unexpected image aliases")
+    print(f"Verified {len(seen):,} image references and {len(stored):,} distinct files", flush=True)
+
+
 def verify(apk, words, target):
+    verify_pictures(apk)
     if any(name.startswith(PREFIX + "shinjikai_data/") for name in apk.namelist()):
         raise ValueError("Duplicate dictionary sources in APK")
     with apk.open(PREFIX + "index.db.gzip") as asset, gzip.open(asset) as raw, target.open("wb") as out:

@@ -5,7 +5,6 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import com.google.gson.Gson
-import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +13,10 @@ import kotlinx.coroutines.withContext
 class BookmarkRepository(
     private val bookmarkDao: BookmarkDao,
     private val yomitanDao: YomitanDao,
-    private val gson: Gson = Gson()
+    private val gson: Gson = Gson(),
+    private val resolvePictures: (WordDetailsResponse, String?) -> WordDetailsResponse = { page, root ->
+        page.withResolvedOfflineImages(root)
+    }
 ) {
     fun pagedFlow(pageSize: Int = 30): Flow<PagingData<BookmarkItem>> {
         return Pager(
@@ -72,10 +74,9 @@ class BookmarkRepository(
         if (json.isBlank()) return null
         val imageDirectory = yomitanDao.getMetaValue(OFFLINE_IMAGE_DIR_META_KEY)
             ?.takeIf { it.isNotBlank() }
-            ?.let(::File)
+
         return runCatching {
-            gson.fromJson(json, WordDetailsResponse::class.java)
-                .withResolvedOfflineImages(imageDirectory)
+            resolvePictures(gson.fromJson(json, WordDetailsResponse::class.java), imageDirectory)
         }.getOrNull()
     }
 

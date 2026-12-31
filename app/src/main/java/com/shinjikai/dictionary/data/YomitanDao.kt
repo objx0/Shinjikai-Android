@@ -187,41 +187,27 @@ interface YomitanDao {
     @Query("SELECT COUNT(*) FROM yomitan_term_categories")
     suspend fun countCategoryRefs(): Int
 
+    // Sort only compact headwords once. The terms table can contain large imported JSON pages.
     @Query(
         """
-        SELECT t.id, t.expression, t.reading, t.glossary, t.difficulty
-        FROM yomitan_terms t
-        INNER JOIN yomitan_term_categories c ON c.termId = t.id
-        INNER JOIN yomitan_headwords h ON h.termId = t.id
-        WHERE c.categoryId = :categoryId
-            AND t.enabled = 1
-            AND (t.expression <> '' OR t.reading <> '')
-        ORDER BY
-            CASE WHEN :sortByKana THEN 0 WHEN t.difficulty BETWEEN 1 AND 5 THEN t.difficulty ELSE 0 END DESC,
-            h.sortKey ASC,
-            t.expression ASC,
-            t.id ASC
-        LIMIT :limit OFFSET :offset
+        SELECT h.termId FROM yomitan_term_categories c
+        JOIN yomitan_headwords h ON h.termId = c.termId
+        WHERE c.categoryId = :categoryId AND h.enabled = 1
+            AND (h.expression <> '' OR h.reading <> '')
+        ORDER BY CASE WHEN :sortByKana THEN 0 WHEN h.difficulty BETWEEN 1 AND 5 THEN h.difficulty ELSE 0 END DESC,
+            h.sortKey, h.expression, h.termId
         """
     )
-    suspend fun loadCategoryTermsPaged(
-        categoryId: Int,
-        sortByKana: Boolean,
-        limit: Int,
-        offset: Int
-    ): List<YomitanTermListRow>
+    suspend fun categoryIds(categoryId: Int, sortByKana: Boolean): IntArray
 
     @Query(
         """
-        SELECT COUNT(*)
-        FROM yomitan_term_categories c
-        INNER JOIN yomitan_terms t ON t.id = c.termId
-        WHERE c.categoryId = :categoryId
-            AND t.enabled = 1
-            AND (t.expression <> '' OR t.reading <> '')
+        SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
+        WHERE enabled = 1 AND (expression IN (:candidates) OR reading IN (:candidates))
+        ORDER BY id
         """
     )
-    suspend fun countCategoryTerms(categoryId: Int): Int
+    suspend fun exactMatches(candidates: List<String>): List<YomitanTermListRow>
 
     /** Writes only the terms table; use [upsertTerms] so the headwords stay in step. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -261,54 +247,15 @@ interface YomitanDao {
     )
     suspend fun loadPreviewTerms(limit: Int = 6): List<YomitanTermListRow>
 
-    /** Terms eligible for the search landing (word of the day / suggestions). */
     @Query(
         """
-        SELECT COUNT(*) FROM yomitan_headwords
-        WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty
+        SELECT termId FROM yomitan_headwords
+        WHERE enabled = 1 AND (expression <> '' OR reading <> '')
+            AND (:minimum = 0 OR (expression <> '' AND difficulty >= :minimum))
+        ORDER BY termId
         """
     )
-    suspend fun countFeaturedTerms(minDifficulty: Int): Int
-
-    @Query(
-        """
-        SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE id = (
-            SELECT termId FROM yomitan_headwords
-            WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty
-            ORDER BY termId ASC
-            LIMIT 1 OFFSET :offset
-        )
-        """
-    )
-    suspend fun loadFeaturedTermAt(minDifficulty: Int, offset: Int): YomitanTermListRow?
-
-    @Query(
-        """
-        SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE id IN (
-            SELECT termId FROM yomitan_headwords
-            WHERE enabled = 1 AND expression <> '' AND difficulty >= :minDifficulty AND termId <> :excludeId
-            ORDER BY RANDOM()
-            LIMIT :limit
-        )
-        """
-    )
-    suspend fun loadRandomFeaturedTerms(minDifficulty: Int, excludeId: Int, limit: Int): List<YomitanTermListRow>
-
-    // Sample the compact table once per refill. Imported dictionaries use negative IDs.
-    @Query(
-        """
-        SELECT id, expression, reading, glossary, difficulty FROM yomitan_terms
-        WHERE id IN (
-            SELECT termId FROM yomitan_headwords
-            WHERE enabled = 1 AND (expression <> '' OR reading <> '')
-                AND termId NOT IN (:excluded)
-            ORDER BY RANDOM() LIMIT :limit
-        )
-        """
-    )
-    suspend fun loadRandomTerms(excluded: List<Int>, limit: Int): List<YomitanTermListRow>
+    suspend fun eligibleIds(minimum: Int): IntArray
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeta(meta: YomitanMetaEntity)

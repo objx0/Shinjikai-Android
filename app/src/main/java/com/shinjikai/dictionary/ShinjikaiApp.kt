@@ -19,10 +19,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -181,7 +184,9 @@ fun ShinjikaiApp(
     ShinjikaiTheme(settings = settings, supportsDynamicColor = supportsDynamicColor) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(color = MaterialTheme.colorScheme.background) {
-                Box(modifier = Modifier.fillMaxSize().shinjikaiPageBackground()) {
+                Box(modifier = Modifier.fillMaxSize().shinjikaiPageBackground().semantics {
+                    testTagsAsResourceId = true
+                }) {
                     NavHost(
                         navController = navController,
                         startDestination = AppRoute.Search.route,
@@ -1102,12 +1107,6 @@ private fun DetailScreenContent(
     val addToAnkiNotInstalledMessage = stringResource(R.string.detail_add_to_anki_not_installed)
     val addToAnkiNoAudioMessage = stringResource(R.string.detail_add_to_anki_success_no_audio)
     val coroutineScope = rememberCoroutineScope()
-    val ankiNote = remember(useOfflineMode, detailState.selectedItem, detailState.details) {
-        buildDetailAnkiNoteContent(
-            useOfflineMode = useOfflineMode,
-            detailState = detailState
-        )
-    }
     var pendingAnkiNote by remember { mutableStateOf<AnkiNoteContent?>(null) }
     var ankiAddedItemId by remember { mutableStateOf<Int?>(null) }
     var isAddingToAnki by remember { mutableStateOf(false) }
@@ -1175,15 +1174,23 @@ private fun DetailScreenContent(
 
     val detailActions = DetailActions(
         isBookmarked = detailState.isBookmarked,
-        onToggleBookmark = { item?.let { viewModel.toggleBookmark(it, detailState.details) } },
+        onToggleBookmark = {
+            item?.let { viewModel.toggleBookmark(it, detailState.details.takeUnless { detailState.needsExtras }) }
+        },
         isAddedToAnki = item?.id != null && item.id == ankiAddedItemId,
         isAddingToAnki = isAddingToAnki,
         onAddToAnki = {
-            val note = ankiNote
-            if (note == null) {
-                Toast.makeText(context, addToAnkiFailedMessage, Toast.LENGTH_SHORT).show()
-            } else {
+            if (!isAddingToAnki) coroutineScope.launch {
+                isAddingToAnki = true
+                val complete = page.completeDetails()
+                val note = complete?.let {
+                    withContext(Dispatchers.Default) {
+                        buildDetailAnkiNoteContent(useOfflineMode, detailState.copy(details = it))
+                    }
+                }
+                isAddingToAnki = false
                 when {
+                    note == null -> Toast.makeText(context, addToAnkiFailedMessage, Toast.LENGTH_SHORT).show()
                     AnkiExporter.canRequestDirectAdd(context) &&
                         !AnkiExporter.hasDatabasePermission(context) -> {
                         pendingAnkiNote = note
@@ -1213,6 +1220,7 @@ private fun DetailScreenContent(
             clipboardManager = clipboardManager,
             focusManager = focusManager,
             onRetry = page::load,
+            onLoadExtras = page::loadExtras,
             onOpenCategorySearch = onOpenCategorySearch,
             onOpenGlossaryReference = onOpenGlossaryReference,
             onOpenRelatedWord = onOpenRelatedWord,
@@ -1236,26 +1244,30 @@ private object OpenZipDocumentContract : ActivityResultContract<Unit, Uri?>() {
 /** Destination that hosts the bottom bar tabs; an optional query opens it on search results. */
 private const val HomeRoutePattern = "search?${AppRoute.SEARCH_QUERY_ARG}={${AppRoute.SEARCH_QUERY_ARG}}"
 
+// NavHost seeks these transitions during a predictive back gesture. Keep the
+// previous page visible just behind the incoming one, including in RTL.
 private fun AnimatedContentTransitionScope<*>.detailEnterTransition() =
     slideIntoContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.Start,
-        animationSpec = tween(160)
-    ) + fadeIn(animationSpec = tween(140))
+        animationSpec = tween(250)
+    ) + fadeIn(tween(130))
 
 private fun AnimatedContentTransitionScope<*>.detailExitTransition() =
     slideOutOfContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.Start,
-        animationSpec = tween(140)
-    ) + fadeOut(animationSpec = tween(100))
+        animationSpec = tween(250),
+        targetOffset = { it / 4 }
+    ) + fadeOut(tween(220))
 
 private fun AnimatedContentTransitionScope<*>.detailPopEnterTransition() =
     slideIntoContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.End,
-        animationSpec = tween(160)
-    ) + fadeIn(animationSpec = tween(140))
+        animationSpec = tween(250),
+        initialOffset = { it / 4 }
+    ) + fadeIn(tween(180))
 
 private fun AnimatedContentTransitionScope<*>.detailPopExitTransition() =
     slideOutOfContainer(
         towards = AnimatedContentTransitionScope.SlideDirection.End,
-        animationSpec = tween(140)
-    ) + fadeOut(animationSpec = tween(100))
+        animationSpec = tween(250)
+    ) + fadeOut(tween(180))

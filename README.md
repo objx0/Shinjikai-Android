@@ -53,16 +53,23 @@ To refresh the bundled [`1Selxo/Shinjikai`](https://github.com/1Selxo/Shinjikai)
 ```
 
 The script downloads the dataset into `app/src/main/assets/bundled_dictionary/`. It compresses the `data_*.jsonl` files to `.jsonl.xz` and packs the images into git-safe, chunked `tar.xz` archives.
+
 Gradle runs `:dictionary-builder:buildDictionary` when building the APK. It uses the same mapping as the Android importer and generates a gzip-compressed Room database with its FTS index, plus small XZ files for word pages. Repeated word references, example sentences and kanji are stored once. The first build can take several minutes. Gradle reuses the results until the inputs change or the build is cleaned. Keep `dictionary-builder/src/main/resources/schema.sql` in sync with the Room schema and version.
 
-On first launch Room unpacks the search database in the background. Word pages load on demand and picture extraction can continue during searches. Existing installs keep their data when the bundle is unchanged. An update replaces only the bundled entries.
+The task `:dictionary-builder:buildPictures` unpacks the split image archive at build time. It keeps one copy of each distinct file and maps the original names to these assets. The APK contains the original image bytes and omits the source archives.
 
-To check a debug APK against all source IDs, the full-text index, word pages and the update manifest, run the following commands from the repository root. The optional verification script requires Python 3 with SQLite FTS4 support.
+On first launch Room unpacks the search database in the background. The app reads images directly from the APK and loads examples and related words on demand. Existing local images take priority. Upgrades keep these files, imported dictionaries and bookmarks. A changed bundle replaces only the bundled entries.
+
+To check a debug APK against all source IDs, the full-text index, word pages, original pictures and the update manifest, run the following commands from the repository root. The optional verification script requires Python 3.9 or newer with SQLite FTS4 support.
 
 ```bash
 bash gradlew :app:testDebugUnitTest :app:assembleDebug
 python3 scripts/verify-bundled-index.py
 ```
+
+For additional Android 15 tests without a device, run `bash gradlew -PandroidHostTests=true :app:testDebugUnitTest`. These Robolectric tests use the generated assets, open and repair the Room database, check local image overrides and exercise Arabic layouts at 200% text size in portrait and landscape. The first run downloads the Android test runtime.
+
+With a connected Android test device, run `bash gradlew :app:generateBaselineProfile` to record startup, tab navigation, searching for 猫, opening the result and scrolling through its meanings.
 
 ## Project structure
 
@@ -72,7 +79,7 @@ python3 scripts/verify-bundled-index.py
 | `…/data/` | Models, Room database, repositories, importers, and search |
 | `…/integration/` | Anki and CSV exporters |
 | `app/src/main/res/` | Strings, icons, and fonts |
-| `dictionary-builder/` | JVM task that builds the offline index and compressed pages |
+| `dictionary-builder/` | JVM tasks for the offline index, compressed pages and images |
 | `scripts/` | Bundled-dictionary tooling |
 
 ## Tech stack

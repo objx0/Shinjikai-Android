@@ -5,6 +5,11 @@ import com.google.gson.JsonArray
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 private val SENTENCE_SPLIT_REGEX = Regex("""[\s\u3000,،;；、。.!?！？()\[\]{}<>\"“”'‘’/\\]+""")
 private val FTS_TOKEN_RESERVED_CHARS_REGEX = Regex("""[\*\^:\(\)\[\]{}!\\|&<>~]""")
 private val JAPANESE_PARTICLES = listOf("から", "まで", "より", "だけ", "ほど", "など", "って", "では", "には", "は", "が", "を", "に", "で", "と", "へ", "も", "や", "か", "の")
@@ -47,7 +52,11 @@ private suspend inline fun <T> runIoCatching(crossinline block: suspend () -> T)
 class LocalYomitanSource(
     private val yomitanDao: YomitanDao,
     private val gson: Gson = Gson(),
-    private val readBundledDetails: ((Int) -> WordDetailsResponse)? = null
+    private val readBundledDetails: ((Int) -> WordDetailsResponse)? = null,
+    private val readBundledWord: ((Int) -> WordDetailsWord)? = null,
+    private val resolvePictures: (WordDetailsResponse, String?) -> WordDetailsResponse = { page, root ->
+        page.withResolvedOfflineImages(root)
+    }
 ) : DictionarySource {
     private val detailCache = object : LinkedHashMap<DetailCacheKey, WordDetailsResponse>(DETAIL_CACHE_SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DetailCacheKey, WordDetailsResponse>?): Boolean {
@@ -62,76 +71,95 @@ class LocalYomitanSource(
     private val categoriesCacheLock = Any()
     private var cachedCategories: LoadCategoriesResponse? = null
 
+    // A new source is created on every dictionary change. Keep the current ranking
+    // only, and at most three compact ID lists across the category back stack.
+    @Volatile private var lastRanking: Pair<String, List<YomitanTermListRow>>? = null
+    @Volatile private var lastExact: Pair<String, List<YomitanTermListRow>>? = null
+    private val categoryLock = Mutex()
+    private val categoryOrder = object : LinkedHashMap<Pair<Int, CategorySort>, IntArray>(4, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int, CategorySort>, IntArray>?) = size > 3
+    }
+
+    private suspend fun exactRows(query: String): List<YomitanTermListRow> {
+        lastExact?.takeIf { it.first == query }?.let { return it.second }
+        val candidates = buildNormalizedJapaneseQueries(query)
+        val rows = yomitanDao.exactMatches(candidates)
+            .sortedWith(compareBy<YomitanTermListRow> { rankJapaneseQuery(candidates, it) }.thenBy { it.id })
+            .distinctBy { Triple(it.expression, it.reading, it.glossary) }
+        lastExact = query to rows
+        return rows
+    }
+
+    override suspend fun exactMatches(term: String): List<SearchItem> = withContext(Dispatchers.IO) {
+        if (term.isBlank() || ArabicSearch.isArabicQuery(term)) return@withContext emptyList()
+        exactRows(term.trim()).take(8).map(::toSearchItem)
+    }
+
+    private suspend fun rankJapanese(query: String, plan: JapaneseSearchPlan): List<YomitanTermListRow> {
+        val limit = (FTS_CANDIDATE_POOL / plan.ftsQueries.size).coerceAtLeast(80)
+        val context = currentCoroutineContext()
+        // Include indexed exact matches even when they fall outside a large FTS prefix pool.
+        val exact = exactRows(query)
+        val rows = plan.ftsQueries.flatMap {
+            context.ensureActive()
+            yomitanDao.searchFts(it, limit)
+        }
+        // Score once per candidate, not on every comparison made by the sort.
+        val ranked = rows.distinctBy { it.id }.map { row ->
+            context.ensureActive()
+            Triple(row, scoreJapaneseSegmentMatches(plan.variantsBySegment.values, row),
+                rankJapaneseQuery(plan.searchCandidates, row))
+        }.sortedWith(compareByDescending<Triple<YomitanTermListRow, Int, Int>> { it.second }
+            .thenBy { it.third }.thenBy { it.first.id })
+        return (exact + ranked.map { it.first }).distinctBy { Triple(it.expression, it.reading, it.glossary) }
+    }
+
     override suspend fun searchWords(term: String, page: Int): Result<SearchWordsResponse> {
         val query = term.trim()
         if (query.isBlank()) return Result.success(SearchWordsResponse(items = emptyList()))
         val pageIndex = page.coerceAtLeast(0)
         val pageSize = 80
         val offset = pageIndex * pageSize
-
         return runIoCatching {
-            val isArabic = ArabicSearch.isArabicQuery(query)
-            val japaneseSearchPlan = if (!isArabic) getJapaneseSearchPlan(query) else JapaneseSearchPlan.Empty
-            val japaneseVariantsBySegment = japaneseSearchPlan.variantsBySegment
-            val japaneseSearchCandidates = japaneseSearchPlan.searchCandidates
-            val ftsQueries = japaneseSearchPlan.ftsQueries
-
-            val allRows: List<YomitanTermListRow>
-            val pagedRowsDirect: List<YomitanTermListRow>?
-            val totalCountDirect: Int?
-
-            if (isArabic) {
-                allRows = searchArabicRanked(query)
-                pagedRowsDirect = null
-                totalCountDirect = null
-            } else if (ftsQueries.isNotEmpty()) {
-                // Fixed pool size: a page-dependent pool re-ranks rows between pages,
-                // which duplicates/skips items and crashes LazyColumn on repeated keys.
-                val perQueryLimit = (FTS_CANDIDATE_POOL / ftsQueries.size).coerceIn(pageSize, FTS_CANDIDATE_POOL)
-                val ftsRows = ftsQueries
-                    .flatMap { ftsQuery ->
-                        yomitanDao.searchFts(
-                            matchQuery = ftsQuery,
-                            limit = perQueryLimit
-                        )
-                    }
-                allRows = ftsRows
-                    .sortedWith(
-                        compareByDescending<YomitanTermListRow> {
-                            scoreJapaneseSegmentMatches(japaneseVariantsBySegment.values, it)
-                        }
-                            .thenBy { rankJapaneseQuery(japaneseSearchCandidates, it) }
-                            .thenBy { it.id }
-                    )
-                    .distinctBy { row ->
-                        "${row.expression}\u0000${row.reading}\u0000${row.glossary}"
-                    }
-                    .toList()
-                pagedRowsDirect = null
-                totalCountDirect = null
+            val cached = lastRanking?.takeIf { it.first == query }?.second
+            val ranked = cached ?: if (ArabicSearch.isArabicQuery(query)) {
+                searchArabicRanked(query)
             } else {
-                pagedRowsDirect = yomitanDao.searchPaged(
-                    term = query,
-                    prefix = "${query}%",
-                    limit = pageSize,
-                    offset = offset
-                ).distinctBy { row ->
-                    "${row.expression}\u0000${row.reading}\u0000${row.glossary}"
-                }
-                totalCountDirect = yomitanDao.countSearchMatches(query)
-                allRows = emptyList()
+                val plan = getJapaneseSearchPlan(query)
+                if (plan.ftsQueries.isEmpty()) null else rankJapanese(query, plan)
             }
-
-            val totalCount = totalCountDirect ?: allRows.size
-            val pageCount = if (totalCount == 0) 0 else ((totalCount + pageSize - 1) / pageSize)
-            val pageRows = pagedRowsDirect ?: allRows.drop(offset).take(pageSize)
-
+            currentCoroutineContext().ensureActive()
+            val rows: List<YomitanTermListRow>
+            val count: Int
+            if (ranked != null) {
+                if (cached == null) lastRanking = query to ranked
+                count = ranked.size
+                rows = if (offset in ranked.indices) ranked.subList(offset, minOf(count, offset + pageSize))
+                    else emptyList()
+            } else {
+                rows = yomitanDao.searchPaged(query, "$query%", pageSize, offset)
+                    .distinctBy { Triple(it.expression, it.reading, it.glossary) }
+                count = yomitanDao.countSearchMatches(query)
+            }
             SearchWordsResponse(
-                items = pageRows.map(::toSearchItem),
-                page = pageIndex,
-                pageCount = pageCount,
-                totalCount = totalCount
+                items = rows.map(::toSearchItem), page = pageIndex,
+                pageCount = (count + pageSize - 1) / pageSize, totalCount = count
             )
+        }
+    }
+
+    override suspend fun previewWord(id: Int): Result<WordPreview> {
+        val readWord = readBundledWord ?: return super.previewWord(id)
+        return runIoCatching {
+            val row = yomitanDao.getById(id)
+            if (row == null || row.source != BUNDLE_SOURCE || !row.detailsJson.isNullOrBlank()) {
+                return@runIoCatching WordPreview(loadWordDetails(id).getOrThrow())
+            }
+            val root = yomitanDao.getMetaValue(OFFLINE_IMAGE_DIR_META_KEY)
+            getCachedDetails(DetailCacheKey(id, 0, root.orEmpty()))?.let {
+                return@runIoCatching WordPreview(it)
+            }
+            WordPreview(resolvePictures(WordDetailsResponse(readWord(id)), root), complete = false)
         }
     }
 
@@ -153,7 +181,7 @@ class LocalYomitanSource(
                 row.source == BUNDLE_SOURCE -> readBundledDetails?.invoke(id)
                 else -> null
             }
-            val response = details?.withResolvedOfflineImages(imageRoot)?.withResolvedSentenceWordLinks()
+            val response = details?.let { resolvePictures(it, imageRoot).withResolvedSentenceWordLinks() }
                 ?: WordDetailsResponse(
                     word = WordDetailsWord(
                         id = row.id,
@@ -184,7 +212,7 @@ class LocalYomitanSource(
             .toList()
         if (linkIds.isEmpty()) return this
 
-        val termsById = yomitanDao.getByIds(linkIds).associateBy { it.id }
+        val termsById = linkIds.chunked(500).flatMap { yomitanDao.getByIds(it) }.associateBy { it.id }
         fun enrich(example: SentenceExample): SentenceExample {
             val enrichedLinks = example.wordLinks?.map { link ->
                 val term = termsById[link.wordId] ?: return@map link
@@ -227,15 +255,17 @@ class LocalYomitanSource(
             val pageIndex = page.coerceAtLeast(0)
             val pageSize = 80
             val offset = pageIndex * pageSize
-            val totalCount = yomitanDao.countCategoryTerms(categoryId = id)
-            val pageCount = if (totalCount == 0) 0 else ((totalCount + pageSize - 1) / pageSize)
-            val pageRows = yomitanDao.loadCategoryTermsPaged(
-                categoryId = id,
-                sortByKana = sort == CategorySort.Kana,
-                limit = pageSize,
-                offset = offset
-            )
-
+            val key = id to sort
+            val ids = categoryLock.withLock {
+                categoryOrder[key] ?: yomitanDao.categoryIds(id, sort == CategorySort.Kana).also {
+                    categoryOrder[key] = it
+                }
+            }
+            val totalCount = ids.size
+            val pageCount = (totalCount + pageSize - 1) / pageSize
+            val pageRows = if (offset in ids.indices) {
+                yomitanDao.orderedTerms(ids.asList().subList(offset, minOf(offset + pageSize, totalCount)))
+            } else emptyList()
             LoadCategoryResponse(
                 category = category,
                 members = SearchWordsResponse(
@@ -311,9 +341,11 @@ class LocalYomitanSource(
             yomitanDao.searchArabic(term = rawQuery.trim(), normalizedTerm = query.normalized)
         }
 
+        val context = currentCoroutineContext()
         return candidates
             .asSequence()
             .mapNotNull { row ->
+                context.ensureActive()
                 val index = if (row.searchText.isNotBlank()) {
                     ArabicSearch.Index.parse(row.searchText)
                 } else {

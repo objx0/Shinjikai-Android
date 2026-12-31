@@ -42,4 +42,20 @@ class StartupBenchmark {
     ) {
         openPrimaryTabs()
     }
+
+    @Test
+    fun searchAndRead() = benchmarkRule.measureRepeated(
+        packageName = TargetPackage,
+        metrics = listOf(FrameTimingMetric()),
+        iterations = 5,
+        startupMode = StartupMode.WARM,
+        compilationMode = CompilationMode.Partial(),
+        setupBlock = {
+            pressHome()
+            startActivityAndWait()
+            dismissIntroductionIfVisible()
+        }
+    ) {
+        searchAndReadWord()
+    }
 }
